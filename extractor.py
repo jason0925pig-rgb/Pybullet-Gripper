@@ -1,20 +1,20 @@
-import csv
 import time
+import csv
 import numpy as np
 import pybullet as p
 import pybullet_data
 
 
 class GripperHand:
-    # ---- 夹爪关节配置(换了 simple_parallel_gripper.urdf 后,必须按它的关节核对!)----
-    GRASP_JOINTS = [0, 1]                      # left_finger_slide, right_finger_slide
-    OPEN_POS = 0.04                            # 张开(prismatic 上限 0.04 m)
-    CLOSE_POS = 0.0                            # 闭合
-    INIT_JOINTS = [0.04, 0.04]                 # 初始张开
+    # 夹爪关节配置
+    GRASP_JOINTS = [0, 1]     # left_finger_slide, right_finger_slide
+    OPEN_POS = 0.04                  # prismatic 上限 0.04 m
+    CLOSE_POS = 0.0               # 闭合距离
+    INIT_JOINTS = [0.04, 0.04]      # 初始张开设置
     GRASP_FORCE = 10
     GRASP_VEL = 1
 
-    # ---- 圆柱参数(要和 grasp_cylinder.urdf 里的 length / radius 一致)----
+    # 圆柱
     CYL_URDF = "grasp_cylinder.urdf"
     CYL_HEIGHT = 0.08                          # 圆柱高度
     CYL_RADIUS = 0.025                         # 圆柱半径
@@ -41,9 +41,6 @@ class GripperHand:
         self.contact_time = 0.0
         self.max_contact_time = 0.0
 
-    # -------------------------------
-    # Finger Control
-    # -------------------------------
     def grasp(self):
         for i in self.GRASP_JOINTS:
             p.setJointMotorControl2(
@@ -62,9 +59,6 @@ class GripperHand:
             )
         self.open = True
 
-    # -------------------------------
-    # Setup and Initialization
-    # -------------------------------
     def connect(self):
         if self.gui:
             cid = p.connect(p.SHARED_MEMORY)
@@ -124,21 +118,16 @@ class GripperHand:
         )
         print("Gripper loaded with ID:", self.gripper_id)
 
-    # -------------------------------
-    # Random Pose Cloud
-    # -------------------------------
     def sample_pose(self):
-        """在圆柱上半球壳 (R_MIN~R_MAX) 内随机取点,姿态对准圆柱中心。"""
         r = np.random.uniform(self.R_MIN ** 3, self.R_MAX ** 3) ** (1.0 / 3.0)
         phi = np.random.uniform(0, 2 * np.pi)
         cos_t = np.random.uniform(0, 1)
         sin_t = np.sqrt(1 - cos_t ** 2)
-        direction = np.array([sin_t * np.cos(phi), sin_t * np.sin(phi), cos_t])
+        direction = np.array([sin_t * np.cos(phi), sin_t * np.sin(phi), cos_t]) # np列表
         pos = self.BOX_POS + r * direction
 
-        # 夹爪接近轴 = 局部 +x(新 URDF 已按此设计),手指沿局部 y 开合
         d = -direction
-        yaw = np.arctan2(d[1], d[0])
+        yaw = np.arctan2(d[1], d[0]) # 沿着y轴开合
         pitch = np.arctan2(-d[2], np.hypot(d[0], d[1]))
         roll = np.random.uniform(-np.pi, np.pi)
         return pos, (yaw, roll, pitch)
@@ -182,26 +171,20 @@ class GripperHand:
     def get_label(self):
         if self.max_contact_time > self.CONTACT_T:
             return 1
-        if self.touched:
-            return 0.5
         return 0
 
-    # -------------------------------
-    # Demo Script
-    # -------------------------------
-    def run_demo(self, n_samples=100, csv_path="grasp_samples.csv"):
+    def run_demo(self, n_samples=100, csv_path="table.csv"):
         self.connect()
-
-        # CSV 列顺序 = 打印顺序: x | y | z | yaw | roll | pitch | label
+        
         csv_file = open(csv_path, "w", newline="", encoding="utf-8")
         writer = csv.writer(csv_file)
         writer.writerow(["x", "y", "z", "yaw", "roll", "pitch", "label"])
         csv_file.flush()
 
         if self.gui:
-            p.addUserDebugLine([0, 0, 0], [0.5, 0, 0], [1, 0, 0], 1, 0)
-            p.addUserDebugLine([0, 0, 0], [0, 0.5, 0], [0, 1, 0], 1, 0)
-            p.addUserDebugLine([0, 0, 0], [0, 0, 0.5], [0, 0, 1], 1, 0)
+            p.addUserDebugLine([0, 0, 0], [0, 0, 0], [1, 0, 0], 1, 0)
+            p.addUserDebugLine([0, 0, 0], [0, 0, 0], [0, 1, 0], 1, 0)
+            p.addUserDebugLine([0, 0, 0], [0, 0, 0], [0, 0, 1], 1, 0)
 
         time.sleep(0.5)
 
@@ -214,14 +197,12 @@ class GripperHand:
             if self.is_overlapping():
                 continue
 
-            # Step 1: Open
-            self.open_gripper()
+            self.open_gripper() # 开
             for _ in range(int(1.0 / self.dt)):
                 self.step_sim()
 
-            # Step 2: 沿对准方向靠近到 R_MIN
-            start_pos = np.array(pos)
-            r = np.linalg.norm(start_pos - self.BOX_POS)
+            start_pos = np.array(pos) # 靠近
+            r = np.linalg.norm(start_pos - self.BOX_POS) # box posi提前设定好
             grasp_pos = self.BOX_POS + (start_pos - self.BOX_POS) / r * self.R_MIN
             for interp_pos in np.linspace(start_pos, grasp_pos, 200):
                 self.open_gripper()
@@ -231,13 +212,11 @@ class GripperHand:
                 )
                 self.step_sim()
 
-            # Step 3: Close
-            self.grasp()
+            self.grasp() # 开
             for _ in range(int(1.5 / self.dt)):
                 self.step_sim()
 
-            # Step 4: Lift
-            end_pos = grasp_pos + np.array([0, 0, self.LIFT_H])
+            end_pos = grasp_pos + np.array([0, 0, self.LIFT_H]) # 升
             for interp_pos in np.linspace(grasp_pos, end_pos, 480):
                 self.grasp()
                 p.changeConstraint(
@@ -255,17 +234,16 @@ class GripperHand:
                 f"yaw: {yaw:.4f} | roll: {roll:.4f} | pitch: {pitch:.4f} | "
                 f"label: {label}"
             )
-            writer.writerow([
-                f"{pos[0]:.4f}", f"{pos[1]:.4f}", f"{pos[2]:.4f}",
-                f"{yaw:.4f}", f"{roll:.4f}", f"{pitch:.4f}", label
-            ])
-            csv_file.flush()   # 每条立刻写盘,Ctrl+C 中断也不会丢数据
             count += 1
-
-        csv_file.close()
+            writer.writerow([
+                            f"{pos[0]:.4f}", f"{pos[1]:.4f}", f"{pos[2]:.4f}",
+                            f"{yaw:.4f}", f"{roll:.4f}", f"{pitch:.4f}", label
+                        ])
+   
+        csv_file.flush() 
         p.disconnect()
 
 
 if __name__ == "__main__":
     hand = GripperHand(urdf_path="simple_parallel_gripper.urdf", gui=False)
-    hand.run_demo(n_samples=100, csv_path="grasp_samples.csv")
+    hand.run_demo(n_samples=100)
