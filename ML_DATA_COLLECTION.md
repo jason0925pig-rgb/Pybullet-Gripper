@@ -96,3 +96,26 @@ Tests cover stable hold, floor support, insufficient lift, loss of contact, rela
 slip and later dropping using controlled observations; a real DIRECT world checks
 relative transforms in a rotated reference frame, bounded rejection, and error
 records/connection cleanup. Run the collector itself for an end-to-end physics check.
+
+## LEAP Hand pilot
+
+`leap_gripper.py` adapts the joint commands, palm-facing orientation, tool-center
+offset, floor clearance checks and lift motion from `model2.py` on main
+(`e22d294`). The URDF and eight STL dependencies in `leap_hand/` come from that
+commit's archive. The approach keeps the original 240 movement steps and adds
+the shared 0.25-second settle before measuring. The collector measures both
+bodies before closing and runs the shared 3.1-second stability test after lifting.
+The audit distinguishes an initial collision from a floor collision at the
+grasp target.
+
+The original LEAP cylinder file was missing. The included `grasp_cylinder.urdf`
+is a pilot substitute with the intended dimensions (0.03 m radius, 0.08 m height).
+Its mass is 0.144 kg, obtained by scaling the Seminar 2 cylinder's mass by the
+volume ratio at constant density. The inertia is for a centered solid cylinder.
+The original `cylinder.urdf` is the separate Seminar 2 asset. Confirm the pilot
+physics and check representative grasps visually before formal collection.
+
+The pilot writes `grasps.csv`, `attempts.csv` and `config.json`. Keep these trials
+separate from the frozen PR2/cube datasets and models. The independent prediction
+runner still targets PR2/cube. This entry point prepares and checks LEAP trials
+for a future training and evaluation run.

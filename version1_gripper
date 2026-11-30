@@ -16,6 +16,13 @@ FEATURES = ["x", "y", "z", "roll", "pitch", "yaw"]
 
 
 class PR2Hand:
+    GRIPPER_NAME = "PR2"
+    OBJECT_URDF = "cube_small.urdf"
+    INITIAL_POSITION = [0, 0, 0.6]
+    INITIAL_EULER = [0, np.pi / 2, 0]
+    CONSTRAINT_FORCE = 50
+    APPROACH_STEPS = 200
+    CLOSE_SECONDS = 1.5
     GRASP_JOINTS = [0, 2]
     OPEN_JOINT_POSITIONS = [0.550569, 0.0, 0.549657, 0.0]
     BOX_POS = np.array([0, 0, 0.025])
@@ -76,14 +83,14 @@ class PR2Hand:
         p.setTimeStep(self.dt, physicsClientId=cid)
         p.setRealTimeSimulation(0, physicsClientId=cid)
         self.plane_id = p.loadURDF("plane.urdf", physicsClientId=cid)
-        init_pos = [0, 0, 0.6]
-        init_ori = p.getQuaternionFromEuler([0, np.pi / 2, 0])
+        init_pos = self.INITIAL_POSITION
+        init_ori = p.getQuaternionFromEuler(self.INITIAL_EULER)
         self.gripper_id = p.loadURDF(
             self.urdf_path, init_pos, init_ori, useFixedBase=False,
             physicsClientId=cid)
         self.num_joints = p.getNumJoints(self.gripper_id, physicsClientId=cid)
         self.box_id = p.loadURDF(
-            "cube_small.urdf", self.BOX_POS.tolist(), physicsClientId=cid)
+            self.OBJECT_URDF, self.BOX_POS.tolist(), physicsClientId=cid)
         p.changeDynamics(self.box_id, -1, lateralFriction=1.0, physicsClientId=cid)
         for joint in range(-1, self.num_joints):
             p.changeDynamics(self.gripper_id, joint, lateralFriction=1.0,
@@ -124,16 +131,19 @@ class PR2Hand:
     def move_to(self, pos, ori):
         p.changeConstraint(
             self.hand_base_constraint, pos, jointChildFrameOrientation=ori,
-            maxForce=50, physicsClientId=self.client_id)
+            maxForce=self.CONSTRAINT_FORCE, physicsClientId=self.client_id)
+
+    def reset_joints(self):
+        for joint, angle in enumerate(self.OPEN_JOINT_POSITIONS):
+            p.resetJointState(self.gripper_id, joint, angle, targetVelocity=0,
+                              physicsClientId=self.client_id)
 
     def reset_trial(self, pos, ori):
         self.move_to(pos, ori)
         cid = self.client_id
         p.resetBasePositionAndOrientation(self.gripper_id, pos, ori, physicsClientId=cid)
         p.resetBaseVelocity(self.gripper_id, [0, 0, 0], [0, 0, 0], physicsClientId=cid)
-        for joint, angle in enumerate(self.OPEN_JOINT_POSITIONS):
-            p.resetJointState(self.gripper_id, joint, angle, targetVelocity=0,
-                             physicsClientId=cid)
+        self.reset_joints()
         self.open_gripper()
         p.resetBasePositionAndOrientation(
             self.box_id, self.BOX_POS.tolist(), [0, 0, 0, 1], physicsClientId=cid)
@@ -147,6 +157,10 @@ class PR2Hand:
         return bool(
             p.getClosestPoints(self.gripper_id, self.box_id, margin, physicsClientId=cid)
             or p.getClosestPoints(self.gripper_id, self.plane_id, 0.0, physicsClientId=cid))
+
+    def rejection_status(self, pos, ori):
+        """Return the rejection reason for a candidate already reset to its start."""
+        return "rejected_initial_collision" if self.is_overlapping() else None
 
     def step_sim(self):
         p.stepSimulation(physicsClientId=self.client_id)
@@ -215,15 +229,19 @@ class PR2Hand:
             "max_relative_rotation": max_rotation,
         }
 
+    def grasp_target(self, pos, ori):
+        """Return the commanded hand position at the end of the approach."""
+        direction = np.asarray(pos, dtype=float) - self.BOX_POS
+        return self.BOX_POS + direction / np.linalg.norm(direction) * self.R_MIN
+
     def run_trial(self, pos, ori, on_pose_measured=None):
         """Measure before closure; optionally notify a predictor before acting."""
         self.wait(1.0)
         initial_box_z = p.getBasePositionAndOrientation(
             self.box_id, physicsClientId=self.client_id)[0][2]
         start_pos = np.asarray(pos, dtype=float)
-        direction = start_pos - self.BOX_POS
-        grasp_pos = self.BOX_POS + direction / np.linalg.norm(direction) * self.R_MIN
-        for target in np.linspace(start_pos, grasp_pos, 200):
+        grasp_pos = self.grasp_target(start_pos, ori)
+        for target in np.linspace(start_pos, grasp_pos, self.APPROACH_STEPS):
             self.open_gripper()
             self.move_to(target, ori)
             self.step_sim()
@@ -233,7 +251,7 @@ class PR2Hand:
         if on_pose_measured is not None:
             on_pose_measured(dict(zip(FEATURES, features)))
         self.grasp()
-        self.wait(1.5)
+        self.wait(self.CLOSE_SECONDS)
         end_pos = grasp_pos + np.array([0, 0, self.LIFT_H])
         for target in np.linspace(grasp_pos, end_pos, 480):
             self.grasp()
@@ -260,7 +278,7 @@ class PR2Hand:
         records = []
         attempts = []
         config = {"seed": self.seed, "dt": self.dt, "gripper": self.urdf_path,
-                  "object": "cube_small.urdf", "r_min": self.R_MIN, "r_max": self.R_MAX,
+                  "object": Path(self.OBJECT_URDF).name, "r_min": self.R_MIN, "r_max": self.R_MAX,
                   "lift_height": self.LIFT_H, "hold_seconds": self.hold_seconds,
                   "min_lift": self.min_lift, "slip_tolerance": self.slip_tolerance,
                   "rotation_tolerance": self.rotation_tolerance,
@@ -275,7 +293,8 @@ class PR2Hand:
             for attempt_id in range(1, max_attempts + 1):
                 pos, (yaw, roll, pitch) = self.sample_pose()
                 ori = p.getQuaternionFromEuler([roll, pitch, yaw])
-                audit = {"attempt_id": attempt_id, "gripper": "PR2", "object": "cube_small",
+                audit = {"attempt_id": attempt_id, "gripper": self.GRIPPER_NAME,
+                         "object": Path(self.OBJECT_URDF).stem,
                          "planned_approach_x": float(pos[0]),
                          "planned_approach_y": float(pos[1]),
                          "planned_approach_z": float(pos[2]),
@@ -283,8 +302,9 @@ class PR2Hand:
                          "planned_yaw": float(yaw)}
                 try:
                     self.reset_trial(pos, ori)
-                    if self.is_overlapping():
-                        audit["run_status"] = "rejected_initial_collision"
+                    rejection = self.rejection_status(pos, ori)
+                    if rejection:
+                        audit["run_status"] = rejection
                     else:
                         record = self.run_trial(pos, ori)
                         audit.update(record, run_status="completed")

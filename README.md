@@ -90,6 +90,20 @@ workflow above can run without reproducing these experiments.
 | [plot_learning_curves.py](plot_learning_curves.py) | Check how scores changed with the number of training samples. |
 | [compare_pose_features.py](compare_pose_features.py), [train_pose_pipeline.py](train_pose_pipeline.py) | Reproduce the raw-angle vs. sin/cos experiment or train a new sin/cos pipeline. The saved sin/cos model uses `encode_angles` from the comparison module at prediction time. |
 
+## LEAP Hand pilot
+
+[leap_gripper.py](leap_gripper.py) collects LEAP/cylinder trials with the same
+six measured pose features and binary label as the PR2 collector.
+Run the pilot into a fresh directory:
+
+```bash
+python leap_gripper.py --direct --samples 20 --seed 42 --output output/leap_cylinder_recheck
+python inspect_dataset.py output/leap_cylinder_recheck/grasps.csv
+```
+
+See the [LEAP pilot notes](ML_DATA_COLLECTION.md#leap-hand-pilot) for the asset
+source, physics assumptions and the scope of the current validation.
+
 ## Shared checks and other team files
 
 | File or folder | Role |

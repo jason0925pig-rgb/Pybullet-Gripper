@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<!-- Pilot asset sized for LEAP. Mass assumes the Seminar 2 cylinder density. -->
+<robot name="grasp_cylinder">
+  <link name="cylinder">
+    <visual>
+      <geometry><cylinder radius="0.03" length="0.08"/></geometry>
+      <material name="green"><color rgba="0 1 0 1"/></material>
+    </visual>
+    <collision>
+      <geometry><cylinder radius="0.03" length="0.08"/></geometry>
+    </collision>
+    <inertial>
+      <mass value="0.144"/>
+      <inertia ixx="0.0001092" ixy="0" ixz="0" iyy="0.0001092" iyz="0" izz="0.0000648"/>
+    </inertial>
+  </link>
+</robot>
