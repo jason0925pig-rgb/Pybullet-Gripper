@@ -1,0 +1,2 @@
+model,accuracy,success_precision,success_recall,success_f1,tn,fp,fn,tp
+forest_depth_3,0.5,0.5,0.5833333333333334,0.5384615384615384,10,14,10,14

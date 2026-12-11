@@ -1,0 +1,11 @@
+{
+  "pairing": "LEAP/grasp_cylinder",
+  "selection_rule": "highest training-only mean CV accuracy",
+  "search": "output/leap_cylinder_v1/cv_forest",
+  "cv_mean_accuracy": [
+    0.61417004048583,
+    0.6504723346828609
+  ],
+  "test_seed": 9201,
+  "test_samples": 30
+}
