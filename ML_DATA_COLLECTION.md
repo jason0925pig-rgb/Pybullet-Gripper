@@ -119,3 +119,24 @@ The pilot writes `grasps.csv`, `attempts.csv` and `config.json`. Keep these tria
 separate from the frozen PR2/cube datasets and models. The independent prediction
 runner still targets PR2/cube. This entry point prepares and checks LEAP trials
 for a future training and evaluation run.
+
+### Pilot review before formal collection
+
+Replaying seed 42 at 0.144 kg reproduced all 20 original labels and measured
+poses. Rendered checkpoints showed a steady lift on attempt 1 and the
+cylinder left near the ground on attempt 35. Attempt 11 stayed elevated,
+but exceeded the relative rotation limit after 2.58 seconds of holding.
+The audit records this limit violation as `excessive_slip`.
+
+On the same 20 accepted candidates, halving or doubling the mass and
+scaling inertia proportionally changed individual labels:
+
+| Cylinder mass | Successful grasps | Labels changed from the 0.144 kg run |
+| --- | ---: | ---: |
+| 0.072 kg | 10/20 | 10/20 |
+| 0.144 kg | 14/20 | 0/20 |
+| 0.288 kg | 11/20 | 7/20 |
+
+These are sensitivity checks, with no change to the asset used by the
+collector. Confirm the intended cylinder asset and physical parameters with
+the simulation team before generating the formal training batch.
