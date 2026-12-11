@@ -39,6 +39,8 @@ def candidates(seed=42, model_family="all"):
             max_depth=depth, min_samples_leaf=5, random_state=seed)
     if model_family == "all":
         return result
+    if model_family == "logistic_regression":
+        return {name: model for name, model in result.items() if name.startswith("logistic_")}
     if model_family == "decision_tree":
         return {name: model for name, model in result.items() if name.startswith("tree_")}
     raise ValueError(f"Unknown model family: {model_family}")
@@ -166,7 +168,7 @@ if __name__ == "__main__":
     parser.add_argument("--baseline", type=Path, default=ROOT / "output/baseline_pr2_cube_v1_seed42")
     parser.add_argument("--output", type=Path, default=ROOT / "output/cv_pr2_cube_v1_seed42")
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--family", choices=["all", "decision_tree", "random_forest"],
+    parser.add_argument("--family", choices=["all", "logistic_regression", "decision_tree", "random_forest"],
                         default="all", help="'all' preserves the original six-model comparison")
     args = parser.parse_args()
     run_search(args.dataset, args.baseline, args.output, args.seed, args.family)

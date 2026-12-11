@@ -1,0 +1,34 @@
+{
+  "pairing": "LEAP/grasp_cylinder",
+  "runs": [
+    {
+      "run_id": "dev_leap_cylinder_v1_seed2001",
+      "manifest": "output/leap_cylinder_v1/batch_2001/collection_manifest.json",
+      "manifest_sha256": "f0cec77e18d1781dbd57d48c4f2e6c4d58846e1c0348fbaa62a59681f7fb4ab7"
+    },
+    {
+      "run_id": "dev_leap_cylinder_v1_seed2002",
+      "manifest": "output/leap_cylinder_v1/batch_2002/collection_manifest.json",
+      "manifest_sha256": "a510b1751266dd5e59fb81820079b732cca7969df646a4909daa13105319b306"
+    }
+  ],
+  "completed_trials": 500,
+  "class_counts": {
+    "0": 259,
+    "1": 241
+  },
+  "asset_hashes": {
+    "leap_gripper.py": "d1975369086f92c9ec986952d5900b28545e32f5c30f8454141aae4b74938b71",
+    "version1_gripper": "962025d2c3093aba78af49e4150382e82e4803370788a44390bfe6739af0e2b9",
+    "grasp_cylinder.urdf": "efe0e6d8c3f717059946911a14fc7fa7401aae6f81271741d9d25d13533305cc",
+    "leap_hand/dip.stl": "9222f0ee1fa0077c70a219f7952df6f4208b003ad06a608e006cd0d8057d4b1c",
+    "leap_hand/fingertip.stl": "e149e01e395b58950332dc2e2bda4b51b5557328a73c80b990d184c2e84dcc53",
+    "leap_hand/mcp_joint.stl": "56af82c57b469d491f544d6de12e2696b4284b50e89ca271502aaa0631f04b59",
+    "leap_hand/palm_lower.stl": "eae47756f1a1978b255a36c0b75c24c0af886d10026c2950a2b0acef66f09c8c",
+    "leap_hand/pip.stl": "b778405c95127023c8b110e6e2f5a181ad8a46dadc2ac98d3f038debae52ef33",
+    "leap_hand/robot.urdf": "b3f29881e1c013f8b4eda85e9afecc6b2f4b89b5b49b643183ef6031422ed7f4",
+    "leap_hand/thumb_dip.stl": "7261cf99cd44ae42360dc72a417c2526a73ec8ff4c446858042d6d0675b4f2bf",
+    "leap_hand/thumb_fingertip.stl": "b43c5a13cf67a25da5ea64afafdcae2179b53971f940375c94656919d717dfb0",
+    "leap_hand/thumb_pip.stl": "40532d5d555e150748f8563fb378ab3d0839b9221eb5ef108e86fde01a98dfe0"
+  }
+}

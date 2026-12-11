@@ -1,15 +1,46 @@
 # PyBullet Gripper — demo_0
 
-This branch runs a PR2 gripper and cube simulation from the command line.
-It records the measured pose before closing the gripper and labels each
-attempt from the simulated lift. Classifiers learn to predict that outcome
-from the pose. The included data and models cover this one gripper/object
-pair. `main.py` opens the PyQt mock interface.
+This branch collects simulated grasps and trains separate classifiers for
+PR2/cube and LEAP/cylinder. Each classifier uses the measured pose before
+finger closure to predict whether the object will remain stable after lifting.
+`main.py` opens the PyQt mock interface.
 
 **See the result first.** The [30-grasp comparison](output/independent_comparison_pr2_cube_v1_seed9002/test_predictions.csv)
 shows what each saved classifier predicted and what happened in the simulator.
 The [experiment report](docs/ML_EXPERIMENT_REPORT.md) explains the scores and
 how to reproduce them.
+
+## ML API for the GUI
+
+Import the three functions from [ml_api.py](ml_api.py). This example uses
+the prepared LEAP dataset and assumes the user selects Decision Tree.
+
+```python
+from ml_api import list_models, train_model, test_model
+
+options = list_models()
+model_ids = {option["display_name"]: option["model_id"] for option in options}
+training = train_model("leap_cylinder_v1/balanced", model_ids["Decision Tree"])
+print(f"Validation accuracy: {training['validation_accuracy']:.1%}")
+
+model_run_id = training["model_run_id"]
+testing = test_model(model_run_id, n_trials=10)
+print(f"Independent test accuracy: {testing['accuracy']:.1%}")
+for trial in testing["trials"]:
+    print(trial["attempt_id"], trial["prediction"], trial["actual_success"], trial["correct"])
+```
+
+| GUI action | Pass | Use the return value |
+| --- | --- | --- |
+| Populate the model selector | Call `list_models()` with no arguments. | Each option has a `display_name` to show and a `model_id` to pass to training. |
+| Train | Pass the prepared dataset directory relative to `output/` and the selected `model_id`. | The dictionary contains `model_run_id`, `dataset_id`, `model_id`, the selected `candidate`, gripper/object `pairing`, row counts (`training_rows`, `validation_rows`) and scores (`cv_accuracy`, `validation_accuracy`). |
+| Test | Pass the saved `model_run_id` and an integer `n_trials` of at least 10. | The dictionary contains `model_run_id`, test `seed`, result directory `output`, overall prediction `accuracy` and one entry per valid grasp in `trials`. Labels are 0 for failure and 1 for success. |
+
+Store the returned `model_run_id` in the GUI controller when training succeeds.
+The Test button uses that ID to reload the exact fitted model and select its
+gripper/object pair, even if the user has trained several Decision Trees.
+Both training and testing are synchronous. Call them from a worker thread
+to keep the PyQt window responsive.
 
 ## Quick start
 

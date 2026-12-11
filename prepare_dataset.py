@@ -22,6 +22,10 @@ def load_cohort(manifest_path, root=ROOT):
     manifest_path = Path(manifest_path)
     cohort = json.loads(manifest_path.read_text())
     fingerprints = {artifact_key(manifest_path): sha256(manifest_path)}
+    for name, digest in cohort.get("asset_hashes", {}).items():
+        if sha256(root / name) != digest:
+            raise ValueError(f"Collection asset or code hash mismatch: {name}")
+        fingerprints[artifact_key(root / name)] = digest
     frames = []
     reference_config = None
     collector_hash = None

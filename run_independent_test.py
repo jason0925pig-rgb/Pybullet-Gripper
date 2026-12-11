@@ -17,11 +17,15 @@ from train_baseline import FEATURE_COLUMNS, ROOT, evaluate, sha256
 
 COLLECTOR_PATH = ROOT / "version1_gripper"
 DEFAULT_SEARCH_DIR = ROOT / "output/cv_pr2_cube_v1_seed42"
+DEFAULT_COHORT = ROOT / "output/dev_pr2_cube_v1_manifest.json"
 DEVELOPMENT_SEEDS = {42, 1001, 1002, 1003, 1004}
 PR2Hand = runpy.run_path(str(COLLECTOR_PATH))["PR2Hand"]
 
 
-def load_frozen_model(search_dir: Union[str, Path]) -> tuple[dict, dict[str, str]]:
+def load_frozen_model(
+    search_dir: Union[str, Path], pairing: str = "PR2/cube_small",
+    *, cohort_manifest: Union[str, Path, None] = None,
+) -> tuple[dict, dict[str, str]]:
     """Load a local fitted model after verifying its artifacts and pose contract."""
     search_dir = Path(search_dir).resolve()
     manifest_path = search_dir / "search_manifest.json"
@@ -32,9 +36,13 @@ def load_frozen_model(search_dir: Union[str, Path]) -> tuple[dict, dict[str, str
     for path, digest in frozen["source_hashes"].items():
         if sha256(path) != digest:
             raise ValueError(f"A frozen development source has changed: {path}")
+    if cohort_manifest is not None:
+        cohort_key = artifact_key(cohort_manifest)
+        if frozen["source_hashes"].get(cohort_key) != sha256(cohort_manifest):
+            raise ValueError("The frozen model was not trained using the specified cohort.")
     # Only load the trusted local model created by the earlier CV experiment.
     bundle = joblib.load(model_path)
-    if bundle["feature_columns"] != FEATURE_COLUMNS or bundle["pairing"] != "PR2/cube_small":
+    if bundle["feature_columns"] != FEATURE_COLUMNS or bundle["pairing"] != pairing:
         raise ValueError("The model does not match the measured-pose test contract.")
     if bundle["candidate"] != frozen["selected_candidate"]:
         raise ValueError("The candidate differs from the frozen search.")
@@ -88,18 +96,40 @@ def run_test(
     search_dir: Union[str, Path] = DEFAULT_SEARCH_DIR,
     *,
     comparison_dirs: Iterable[Union[str, Path]] = (),
+    cohort_manifest: Union[str, Path] = DEFAULT_COHORT,
 ) -> tuple[pd.DataFrame, dict]:
     """Execute sampled grasps and return paired predictions and test metrics."""
     if samples < 10 or max_attempts < samples:
         raise ValueError("At least ten valid tests and an adequate attempt limit are required.")
-    if seed in DEVELOPMENT_SEEDS:
+    cohort_path = Path(cohort_manifest).resolve()
+    cohort = json.loads(cohort_path.read_text())
+    pairing = cohort["pairing"]
+    if pairing == "PR2/cube_small":
+        collector = PR2Hand
+        collector_path = COLLECTOR_PATH
+    elif pairing == "LEAP/grasp_cylinder":
+        from leap_gripper import LeapHand
+
+        collector = LeapHand
+        collector_path = ROOT / "leap_gripper.py"
+    else:
+        raise ValueError(f"Unsupported test pairing: {pairing}")
+    configs = [
+        json.loads(((ROOT / run["manifest"]).parent / "config.json").read_text())
+        for run in cohort["runs"]
+    ]
+    used_seeds = {config["seed"] for config in configs} | {42}
+    if pairing == "PR2/cube_small":
+        used_seeds |= DEVELOPMENT_SEEDS
+    if seed in used_seeds:
         raise ValueError("Use a new test seed, not a pilot or development seed.")
     search_dir = Path(search_dir).resolve()
-    bundle, model_hashes = load_frozen_model(search_dir)
+    source, source_hashes, _ = load_cohort(cohort_path)
+    bundle, model_hashes = load_frozen_model(search_dir, pairing, cohort_manifest=cohort_path)
     primary = bundle["candidate"]
     models = {primary: bundle["estimator"]}
     for directory in comparison_dirs:
-        extra, hashes = load_frozen_model(directory)
+        extra, hashes = load_frozen_model(directory, pairing, cohort_manifest=cohort_path)
         name = extra["candidate"]
         if name in models:
             raise ValueError(f"Repeated test candidate: {name}")
@@ -107,8 +137,7 @@ def run_test(
         model_hashes.update(hashes)
     columns = {name: ("prediction", "success_probability") if name == primary else
                (f"{name}_prediction", f"{name}_success_probability") for name in models}
-    source, source_hashes, _ = load_cohort(ROOT / "output/dev_pr2_cube_v1_manifest.json")
-    reference_config = json.loads((ROOT / "output/dev_pr2_cube_v1_b01_seed1001/config.json").read_text())
+    reference_config = configs[0]
     output = Path(output_dir)
     output.mkdir(parents=True, exist_ok=False)
     protocol = {"role": "independent_new_pose_simulation_test", "seed": seed,
@@ -119,12 +148,14 @@ def run_test(
                 "search_manifest_sha256": model_hashes[artifact_key(Path(search_dir) / "search_manifest.json")],
                 "candidates": list(models), "prediction_columns": columns,
                 "frozen_model_artifact_hashes": model_hashes,
-                "collector_sha256": sha256(COLLECTOR_PATH),
+                "collector_sha256": sha256(collector_path),
                 "training_reference_config": reference_config,
                 "config_note": "same physical/sampling/measurement/label defaults; new seed and count"}
+    if pairing == "LEAP/grasp_cylinder":
+        protocol["pairing"] = pairing
     (output / "test_protocol.json").write_text(json.dumps(protocol, indent=2) + "\n")
     records, attempts = [], []
-    hand = PR2Hand(gui=False, seed=seed)
+    hand = collector(gui=False, seed=seed)
     with (output / "events.jsonl").open("w") as events:
         def log(event):
             events.write(json.dumps(event) + "\n")
@@ -150,8 +181,9 @@ def run_test(
 
                 try:
                     hand.reset_trial(pos, ori)
-                    if hand.is_overlapping():
-                        audit["run_status"] = "rejected_initial_collision"
+                    rejection = hand.rejection_status(pos, ori)
+                    if rejection:
+                        audit["run_status"] = rejection
                     else:
                         result = hand.run_trial(pos, ori, on_pose_measured=predict)
                         np.testing.assert_allclose([pending[k] for k in FEATURE_COLUMNS],
@@ -193,7 +225,8 @@ def run_test(
                "physical_grasp_success_rate": float(results.success.mean()) if records else None,
                "exact_measured_feature_overlap_with_development_cohort": overlap,
                "fit_performed": False, "threshold_or_parameters_changed": False,
-               "warning": "small test set; only PR2/cube and measured pre-closure prediction",
+               "warning": f"small test set; only {'PR2/cube' if pairing == 'PR2/cube_small' else pairing} "
+                          "and measured pre-closure prediction",
                "source_hashes": source_hashes,
                "output_hashes": {f.name: sha256(f) for f in output.iterdir() if f.is_file()}}
     (output / "test_summary.json").write_text(json.dumps(summary, indent=2) + "\n")
@@ -210,5 +243,8 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, default=9001)
     parser.add_argument("--search", type=Path, default=DEFAULT_SEARCH_DIR)
     parser.add_argument("--compare", type=Path, action="append", default=[])
+    parser.add_argument("--cohort", type=Path, default=DEFAULT_COHORT)
+    parser.add_argument("--max-attempts", type=int, default=200)
     args = parser.parse_args()
-    run_test(args.output, args.samples, args.seed, search_dir=args.search, comparison_dirs=args.compare)
+    run_test(args.output, args.samples, args.seed, args.max_attempts, search_dir=args.search,
+             comparison_dirs=args.compare, cohort_manifest=args.cohort)
