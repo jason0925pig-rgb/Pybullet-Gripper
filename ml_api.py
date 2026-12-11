@@ -3,6 +3,7 @@
 import json
 import secrets
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import UUID, uuid4
 
 import joblib
@@ -54,18 +55,23 @@ def train_model(dataset_id: str, model_id: str) -> dict:
     scores = evaluate(y.iloc[held], estimator.predict(X.iloc[held]))
     run_id = uuid4().hex
     run = RUNS / run_id
-    run.mkdir(parents=True)
-    path = run / "selected_training_model.joblib"
-    joblib.dump({"estimator": estimator, "candidate": candidate,
-                 "pairing": manifest["pairing"], "feature_columns": FEATURE_COLUMNS}, path)
     result = {"model_run_id": run_id, "dataset_id": dataset_id, "model_id": model_id,
               "candidate": candidate, "pairing": manifest["pairing"],
               "training_rows": len(train), "validation_rows": len(held),
               "validation_accuracy": scores["accuracy"],
               "cv_accuracy": float(ranking.iloc[0].mean_accuracy)}
-    metadata = {**result, "selected_candidate": candidate, "cohort": cohorts[0],
-                "source_hashes": fingerprints, "output_hashes": {path.name: sha256(path)}}
-    (run / "search_manifest.json").write_text(json.dumps(metadata, indent=2) + "\n")
+    RUNS.mkdir(parents=True, exist_ok=True)
+    # Publish the model and manifest together after both writes succeed.
+    with TemporaryDirectory(dir=RUNS) as temporary:
+        staged = Path(temporary) / run_id
+        staged.mkdir()
+        path = staged / "selected_training_model.joblib"
+        joblib.dump({"estimator": estimator, "candidate": candidate,
+                     "pairing": manifest["pairing"], "feature_columns": FEATURE_COLUMNS}, path)
+        metadata = {**result, "selected_candidate": candidate, "cohort": cohorts[0],
+                    "source_hashes": fingerprints, "output_hashes": {path.name: sha256(path)}}
+        (staged / "search_manifest.json").write_text(json.dumps(metadata, indent=2) + "\n")
+        staged.rename(run)
     return result
 
 
