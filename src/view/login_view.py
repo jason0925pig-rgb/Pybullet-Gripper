@@ -75,6 +75,13 @@ QPushButton[primary="true"]:hover {
     background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #e3eefc, stop:1 #cddff7);
     border-color: #3b72c4;
 }
+QPushButton:disabled,
+QPushButton[primary="true"]:disabled {
+    background-color: #e5e7eb;
+    color: #6b7280;
+    border-color: #d1d5db;
+    font-weight: 500;
+}
 QPushButton[nav="true"] {
     background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #ffffff, stop:1 #eef0f3);
     border: 1px solid #c2c7cf;

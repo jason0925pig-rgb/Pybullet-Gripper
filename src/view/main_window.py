@@ -852,6 +852,13 @@ class MainWindow(QMainWindow):
         self.ml_train_btn.clicked.connect(self._start_ml_training)
         t_layout.addWidget(self.ml_train_btn, alignment=Qt.AlignmentFlag.AlignLeft)
 
+        self.ml_train_progress = QProgressBar()
+        self.ml_train_progress.setRange(0, 1)
+        self.ml_train_progress.setValue(0)
+        self.ml_train_progress.setTextVisible(False)
+        self.ml_train_progress.setFixedHeight(10)
+        t_layout.addWidget(self.ml_train_progress)
+
         res_panel = QFrame()
         res_panel.setStyleSheet(
             "QFrame { background-color: #ffffff; border: 1px solid #d1d5db; border-radius: 4px; }"
@@ -1413,6 +1420,19 @@ class MainWindow(QMainWindow):
         else:
             self.ml_test_acc_lbl.setText("Prediction Accuracy: -- (ready to test)")
 
+    def _set_ml_training_busy(self, busy: bool, *, succeeded: bool = False) -> None:
+        self.ml_train_btn.setEnabled(not busy)
+        self.ml_dataset_combo.setEnabled(not busy)
+        self.ml_algo_combo.setEnabled(not busy)
+        if busy:
+            self.ml_train_btn.setText("Training in progress...")
+            self.ml_train_progress.setRange(0, 0)
+            self.ml_test_btn.setEnabled(False)
+        else:
+            self.ml_train_btn.setText("Train Model")
+            self.ml_train_progress.setRange(0, 1)
+            self.ml_train_progress.setValue(1 if succeeded else 0)
+
     def _start_ml_training(self) -> None:
         if self.ml_train_worker is not None and self.ml_train_worker.isRunning():
             return
@@ -1446,9 +1466,7 @@ class MainWindow(QMainWindow):
         self._ml_job_seq += 1
         token = self._ml_job_seq
 
-        self.ml_train_btn.setEnabled(False)
-        self.ml_train_btn.setText("Training...")
-        self.ml_test_btn.setEnabled(False)
+        self._set_ml_training_busy(True)
         self.ml_status_lbl.setText("Status: Training and evaluating model...")
         self.statusBar().showMessage("Training model...")
 
@@ -1458,8 +1476,7 @@ class MainWindow(QMainWindow):
         self.ml_train_worker.start()
 
     def _on_ml_train_finished(self, model: MLModelRecord, sync_note: str, token: int) -> None:
-        self.ml_train_btn.setEnabled(True)
-        self.ml_train_btn.setText("Train Model")
+        self._set_ml_training_busy(False, succeeded=True)
         if token != self._ml_job_seq or self.controller.session is None:
             return
         meta = model.metrics_json or {}
@@ -1486,8 +1503,7 @@ class MainWindow(QMainWindow):
         )
 
     def _on_ml_train_failed(self, err_msg: str, token: int) -> None:
-        self.ml_train_btn.setEnabled(True)
-        self.ml_train_btn.setText("Train Model")
+        self._set_ml_training_busy(False, succeeded=False)
         self._on_trained_model_changed()
         if token != self._ml_job_seq:
             return

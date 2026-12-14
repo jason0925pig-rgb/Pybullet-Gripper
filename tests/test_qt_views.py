@@ -107,6 +107,18 @@ class QtViewsTests(unittest.TestCase):
             self.assertIn("Random Forest, SVM, and Logistic Regression", faq_text)
             self.assertIn("10. How do I generate a report?", faq_text)
 
+            # Verify busy indicator & disabled primary button styling hook
+            from src.view.login_view import APP_STYLESHEET
+            self.assertIn('QPushButton[primary="true"]:disabled', APP_STYLESHEET)
+            user_win._set_ml_training_busy(True)
+            self.assertFalse(user_win.ml_train_btn.isEnabled())
+            self.assertEqual(user_win.ml_train_btn.text(), "Training in progress...")
+            self.assertEqual(user_win.ml_train_progress.maximum(), 0)
+            user_win._set_ml_training_busy(False, succeeded=True)
+            self.assertTrue(user_win.ml_train_btn.isEnabled())
+            self.assertEqual(user_win.ml_train_btn.text(), "Train Model")
+            self.assertEqual(user_win.ml_train_progress.value(), 1)
+
             self.assertFalse(user_win.ml_test_btn.isEnabled())
             user_win.show_page("ml")
             user_win.show_page("reports")
