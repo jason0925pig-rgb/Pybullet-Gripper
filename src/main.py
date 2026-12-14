@@ -15,6 +15,7 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from src.controller.app_controller import AppController
 from src.model.simulator import GraspSimulator
+from src.utils.config import load_config
 from src.utils.exceptions import GraspLabError
 
 
@@ -43,11 +44,19 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Internal live 3D preview subprocess paired with --worker-collect.",
     )
+    parser.add_argument(
+        "--worker-ml-test",
+        action="store_true",
+        help="Internal headless ML unseen PyBullet test subprocess used by the GUI.",
+    )
     parser.add_argument("--user-id", default="local-user")
     parser.add_argument("--gripper", default="kuka_pr2")
     parser.add_argument("--object", default="cube_small")
     parser.add_argument("--samples", type=int, default=20)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--model-id", default="")
+    parser.add_argument("--trials", type=int, default=10)
+    parser.add_argument("--db-path", default="")
     parser.add_argument("--result-out", default="")
     parser.add_argument("--preview-feed", default="")
     return parser
@@ -121,12 +130,40 @@ def _run_worker_collect(args: argparse.Namespace) -> int:
                 pass
 
 
+def _run_worker_ml_test(args: argparse.Namespace) -> int:
+    cfg = load_config(db_path_override=Path(args.db_path) if args.db_path else None)
+    controller = AppController(config=cfg)
+    model = controller.local_db.get_ml_model_by_id(args.model_id)
+    if model is None:
+        print(json.dumps({"error": f"ML model '{args.model_id}' not found."}), flush=True)
+        return 1
+    try:
+        updated_model, result = controller.ml_service.test_model_record(model, n_trials=int(args.trials))
+        if args.result_out:
+            Path(args.result_out).write_text(
+                json.dumps(
+                    {
+                        "metrics_json": updated_model.metrics_json,
+                        "result": result,
+                    }
+                ),
+                encoding="utf-8",
+            )
+        return 0
+    except Exception as exc:
+        print(json.dumps({"error": str(exc)}), flush=True)
+        return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
     if args.worker_collect:
         return _run_worker_collect(args)
+
+    if args.worker_ml_test:
+        return _run_worker_ml_test(args)
 
     if args.live_preview:
         if not args.preview_feed:

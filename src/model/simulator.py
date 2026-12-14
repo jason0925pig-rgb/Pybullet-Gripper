@@ -6,7 +6,7 @@ import json
 import math
 from pathlib import Path
 import time
-from typing import Callable
+from typing import Any, Callable
 
 import numpy as np
 import pybullet as p
@@ -130,6 +130,7 @@ class GraspSimulator:
         ori_quat: list[float],
         client_id: int,
         sleep_dt: float,
+        pre_closure_callback: Callable[[tuple[float, float, float, float, float, float]], None] | None = None,
     ) -> tuple[tuple[float, float, float, float, float, float], np.ndarray, int, str]:
         assert gripper.body_id is not None and obj.body_id is not None
 
@@ -164,6 +165,8 @@ class GraspSimulator:
         grip_pos, grip_quat = p.getBasePositionAndOrientation(gripper.body_id, physicsClientId=client_id)
         obj_pos, obj_quat = p.getBasePositionAndOrientation(obj.body_id, physicsClientId=client_id)
         rel_features = relative_pose_rpy(obj_pos, obj_quat, grip_pos, grip_quat)
+        if pre_closure_callback is not None:
+            pre_closure_callback(rel_features)
 
         # 4. Close fingers
         gripper.close_fingers(client_id)
@@ -304,6 +307,7 @@ class GraspSimulator:
         progress_callback: ProgressCallback | None = None,
         cancel_check: CancelCheck | None = None,
         trial_callback: TrialCallback | None = None,
+        on_pre_closure_features: Callable[[tuple[float, float, float, float, float, float]], None] | None = None,
     ) -> tuple[SimulationRun, list[GraspRecord]]:
         """Collect `n_samples` trials via teammate demo_0 logic and tag KUKA arm reachability."""
         if n_samples <= 0:
@@ -407,6 +411,7 @@ class GraspSimulator:
                     ori,
                     cid_demo,
                     sleep_dt,
+                    pre_closure_callback=on_pre_closure_features,
                 )
 
                 # Check if this valid demo_0 pose lies within 4-base KUKA arm reach
@@ -487,6 +492,57 @@ class GraspSimulator:
             created_at=utc_now_iso(),
         )
         return run, records
+
+    def evaluate_with_predictor(
+        self,
+        user_id: str,
+        gripper_type: str,
+        object_type: str,
+        n_trials: int,
+        seed: int,
+        predict_fn: Callable[[tuple[float, float, float, float, float, float]], tuple[int, float]],
+        progress_callback: ProgressCallback | None = None,
+        cancel_check: CancelCheck | None = None,
+    ) -> list[dict[str, Any]]:
+        """Run unseen PyBullet trials, calling predict_fn pre-closure before evaluating physical hold."""
+        pre_closure_preds: list[tuple[int, float]] = []
+
+        def on_features(features: tuple[float, float, float, float, float, float]) -> None:
+            pre_closure_preds.append(predict_fn(features))
+
+        _, records = self.collect_dataset(
+            user_id=user_id,
+            gripper_type=gripper_type,
+            object_type=object_type,
+            n_samples=n_trials,
+            seed=seed,
+            headless=True,
+            progress_callback=progress_callback,
+            cancel_check=cancel_check,
+            on_pre_closure_features=on_features,
+        )
+        trials: list[dict[str, Any]] = []
+        for idx, (rec, (pred, prob)) in enumerate(zip(records, pre_closure_preds), start=1):
+            trials.append(
+                {
+                    "trial_no": idx,
+                    "attempt_id": rec.id,
+                    "prediction": int(pred),
+                    "probability": float(prob),
+                    "actual_success": int(rec.success),
+                    "correct": int(pred) == int(rec.success),
+                    "failure_reason": rec.failure_reason or "stable_hold",
+                    "arm_reachable": rec.arm_reachable,
+                    "arm_base_index": rec.arm_base_index,
+                    "x": rec.x,
+                    "y": rec.y,
+                    "z": rec.z,
+                    "roll": rec.roll,
+                    "pitch": rec.pitch,
+                    "yaw": rec.yaw,
+                }
+            )
+        return trials
 
     def replay_record(self, record: GraspRecord, auto_close_seconds: float = 1.5) -> tuple[int, str]:
         """Replay a saved grasp in a PyBullet GUI window (with KUKA arm if reachable)."""

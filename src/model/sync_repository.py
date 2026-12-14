@@ -30,9 +30,11 @@ class SyncResult:
     pushed_runs: int = 0
     pushed_grasps: int = 0
     pushed_logs: int = 0
+    pushed_models: int = 0
     pulled_runs: int = 0
     pulled_grasps: int = 0
     pulled_logs: int = 0
+    pulled_models: int = 0
     warning: str = ""
 
 
@@ -99,7 +101,81 @@ class SyncRepository:
             self._push_run_bundle(session.access_token, run, records, log)
             return "Saved locally to SQLite and synced to Supabase."
         except StorageError as exc:
-            return f"Saved locally to SQLite (cloud sync deferred: {exc})."
+            return f"Saved locally to SQLite (Supabase sync pending: {exc})."
+
+    def save_ml_model(
+        self,
+        session: AuthSession,
+        model: MLModelRecord,
+        *,
+        log_action: str = "ml_model_trained",
+        log_details: dict[str, Any] | None = None,
+    ) -> str:
+        """Persist trained/updated MLModelRecord to SQLite and push to Supabase when online."""
+        if model.user_id != session.user.id and not session.user.is_admin:
+            raise PermissionDeniedError("Cannot modify ML models owned by another user.")
+
+        self.local_db.upsert_user(session.user)
+        self.local_db.upsert_ml_model(model, synced=0)
+
+        log = ActivityLog(
+            id=new_uuid(),
+            user_id=session.user.id,
+            user_email=session.user.email,
+            action=log_action,
+            details=log_details
+            or {
+                "model_id": model.id,
+                "model_name": model.model_name,
+                "algorithm": model.algorithm,
+                "pairing": f"{model.gripper_type}/{model.object_type}",
+                "train_samples": model.train_samples,
+                "validation_accuracy": model.validation_accuracy,
+            },
+        )
+        self.local_db.insert_activity_log(log, synced=0)
+
+        if self.supabase is None or session.offline or not session.access_token:
+            return "Model saved locally to SQLite (offline mode)."
+
+        try:
+            self.supabase.upsert(
+                "ml_models",
+                session.access_token,
+                [
+                    {
+                        "id": model.id,
+                        "user_id": model.user_id,
+                        "model_name": model.model_name,
+                        "algorithm": model.algorithm,
+                        "gripper_type": model.gripper_type,
+                        "object_type": model.object_type,
+                        "train_samples": model.train_samples,
+                        "validation_accuracy": model.validation_accuracy,
+                        "metrics_json": model.metrics_json,
+                        "created_at": model.created_at,
+                    }
+                ],
+            )
+            self.local_db.mark_synced("ml_models", [model.id])
+            self.supabase.upsert(
+                "activity_logs",
+                session.access_token,
+                [
+                    {
+                        "id": log.id,
+                        "user_id": log.user_id,
+                        "user_email": log.user_email,
+                        "action": log.action,
+                        "details": log.details,
+                        "created_at": log.created_at,
+                    }
+                ],
+            )
+            self.local_db.mark_synced("activity_logs", [log.id])
+            return "Model saved locally to SQLite and synced to Supabase."
+        except StorageError as exc:
+            return f"Model saved locally to SQLite (Supabase sync pending: {exc})."
 
     def _push_run_bundle(
         self,
@@ -226,6 +302,30 @@ class SyncRepository:
             self.local_db.mark_synced("activity_logs", [log.id for log in unsynced_logs])
             result.pushed_logs = len(unsynced_logs)
 
+        unsynced_models = self.local_db.get_unsynced_ml_models(uid)
+        if unsynced_models:
+            self.supabase.upsert(
+                "ml_models",
+                token,
+                [
+                    {
+                        "id": m.id,
+                        "user_id": m.user_id,
+                        "model_name": m.model_name,
+                        "algorithm": m.algorithm,
+                        "gripper_type": m.gripper_type,
+                        "object_type": m.object_type,
+                        "train_samples": m.train_samples,
+                        "validation_accuracy": m.validation_accuracy,
+                        "metrics_json": m.metrics_json,
+                        "created_at": m.created_at,
+                    }
+                    for m in unsynced_models
+                ],
+            )
+            self.local_db.mark_synced("ml_models", [m.id for m in unsynced_models])
+            result.pushed_models = len(unsynced_models)
+
         # 2. Pull profiles (admin gets all profiles, user gets own profile)
         profile_rows = self.supabase.select(
             "profiles",
@@ -340,6 +440,7 @@ class SyncRepository:
                 ),
                 synced=1,
             )
+        result.pulled_models = len(model_rows)
 
         return result
 

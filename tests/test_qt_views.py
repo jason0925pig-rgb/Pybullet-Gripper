@@ -60,6 +60,12 @@ class QtViewsTests(unittest.TestCase):
             ]
             self.assertEqual(set(object_ids), {"cube_small", "grasp_cylinder"})
             self.assertEqual(user_win.ml_tabs.count(), 2)
+            algo_ids = {
+                user_win.ml_algo_combo.itemData(i)
+                for i in range(user_win.ml_algo_combo.count())
+            }
+            self.assertEqual(algo_ids, {"logistic_regression", "decision_tree", "random_forest"})
+            self.assertFalse(user_win.ml_test_btn.isEnabled())
             user_win.show_page("ml")
             user_win.show_page("reports")
             user_win.show_page("faq")

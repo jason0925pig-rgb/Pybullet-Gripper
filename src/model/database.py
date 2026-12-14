@@ -542,6 +542,57 @@ class LocalDatabase:
                 ),
             )
 
+    def get_ml_model_by_id(self, model_id: str) -> MLModelRecord | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT m.*, COALESCE(u.email, '') AS owner_email
+                FROM ml_models m
+                LEFT JOIN users_cache u ON m.user_id = u.id
+                WHERE m.id = ?
+                """,
+                (model_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return MLModelRecord(
+            id=row["id"],
+            user_id=row["user_id"],
+            model_name=row["model_name"],
+            algorithm=row["algorithm"],
+            gripper_type=row["gripper_type"],
+            object_type=row["object_type"],
+            train_samples=int(row["train_samples"]),
+            validation_accuracy=row["validation_accuracy"],
+            metrics_json=json.loads(row["metrics_json"] or "{}"),
+            created_at=row["created_at"],
+            synced=int(row["synced"]),
+            owner_email=row["owner_email"],
+        )
+
+    def get_unsynced_ml_models(self, user_id: str) -> list[MLModelRecord]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM ml_models WHERE user_id = ? AND synced = 0 ORDER BY created_at ASC",
+                (user_id,),
+            ).fetchall()
+        return [
+            MLModelRecord(
+                id=row["id"],
+                user_id=row["user_id"],
+                model_name=row["model_name"],
+                algorithm=row["algorithm"],
+                gripper_type=row["gripper_type"],
+                object_type=row["object_type"],
+                train_samples=int(row["train_samples"]),
+                validation_accuracy=row["validation_accuracy"],
+                metrics_json=json.loads(row["metrics_json"] or "{}"),
+                created_at=row["created_at"],
+                synced=0,
+            )
+            for row in rows
+        ]
+
     def get_unsynced_runs(self, user_id: str) -> list[SimulationRun]:
         with self._connect() as conn:
             rows = conn.execute(

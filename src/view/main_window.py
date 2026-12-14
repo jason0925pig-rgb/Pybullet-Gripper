@@ -40,7 +40,7 @@ from PyQt6.QtWidgets import (
 )
 
 from src.controller.app_controller import AppController
-from src.model.entities import GraspRecord, SimulationRun
+from src.model.entities import GraspRecord, MLModelRecord, SimulationRun
 from src.utils.exceptions import GraspLabError
 from src.utils.plotting import plot_grasp_directions_3d, save_direction_plot_png
 from src.view.login_view import APP_STYLESHEET
@@ -211,11 +211,112 @@ class SyncWorker(QThread):
             res = self.controller.sync_now()
             msg = (
                 res.warning
-                or f"Sync complete — Pushed {res.pushed_grasps} grasps, Pulled {res.pulled_grasps} grasps."
+                or f"Sync complete — Pushed {res.pushed_grasps} grasps / {res.pushed_models} models, "
+                f"Pulled {res.pulled_grasps} grasps / {res.pulled_models} models."
             )
             self.finished_ok.emit(msg)
         except Exception as exc:
             self.failed.emit(str(exc))
+
+
+class MLTrainWorker(QThread):
+    """Background worker training an ML grasp classifier without blocking Qt UI."""
+
+    finished_ok = pyqtSignal(object, str, int)
+    failed = pyqtSignal(str, int)
+
+    def __init__(self, controller: AppController, dataset_key: str, algorithm_id: str, job_token: int) -> None:
+        super().__init__()
+        self.controller = controller
+        self.dataset_key = dataset_key
+        self.algorithm_id = algorithm_id
+        self.job_token = job_token
+
+    def run(self) -> None:
+        try:
+            model, note = self.controller.train_ml_model(self.dataset_key, self.algorithm_id)
+            self.finished_ok.emit(model, note, self.job_token)
+        except Exception as exc:
+            self.failed.emit(str(exc), self.job_token)
+
+
+class MLTestWorker(QThread):
+    """Runs unseen PyBullet classifier evaluation in a child OS process (zero GIL lag)."""
+
+    finished_ok = pyqtSignal(object, str, int)
+    failed = pyqtSignal(str, int)
+
+    def __init__(self, controller: AppController, model_id: str, n_trials: int, job_token: int) -> None:
+        super().__init__()
+        self.controller = controller
+        self.model_id = model_id
+        self.n_trials = n_trials
+        self.job_token = job_token
+        self._cancelled = False
+        self._proc: subprocess.Popen[str] | None = None
+
+    def cancel(self) -> None:
+        self._cancelled = True
+        if self._proc is not None and self._proc.poll() is None:
+            try:
+                self._proc.terminate()
+            except OSError:
+                pass
+
+    def run(self) -> None:
+        project_root = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            out_path = Path(tmp_dir) / "ml_test_result.json"
+            cmd = [
+                sys.executable,
+                "-u",
+                "-m",
+                "src.main",
+                "--worker-ml-test",
+                "--model-id",
+                self.model_id,
+                "--trials",
+                str(self.n_trials),
+                "--db-path",
+                str(self.controller.config.db_path),
+                "--result-out",
+                str(out_path),
+            ]
+            try:
+                self._proc = subprocess.Popen(
+                    cmd,
+                    cwd=str(project_root),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                )
+                stdout_txt, _ = self._proc.communicate()
+                if self._cancelled:
+                    self.failed.emit("ML test cancelled by user.", self.job_token)
+                    return
+                if self._proc.returncode != 0 or not out_path.is_file():
+                    err_detail = (stdout_txt or "").strip().splitlines()[-1:] or [""]
+                    msg = err_detail[0]
+                    try:
+                        msg = json.loads(msg).get("error", msg)
+                    except Exception:
+                        pass
+                    self.failed.emit(msg or f"ML test worker exited with status {self._proc.returncode}.", self.job_token)
+                    return
+
+                payload = json.loads(out_path.read_text(encoding="utf-8"))
+                note = self.controller.save_ml_test_summary(
+                    self.model_id, payload["metrics_json"], payload["result"]
+                )
+                self.finished_ok.emit(payload["result"], note, self.job_token)
+            except Exception as exc:
+                self.failed.emit(str(exc), self.job_token)
+            finally:
+                if self._proc is not None and self._proc.poll() is None:
+                    try:
+                        self._proc.terminate()
+                    except OSError:
+                        pass
 
 
 class PoseScatterCanvas(FigureCanvasQTAgg):
@@ -251,9 +352,13 @@ class MainWindow(QMainWindow):
         self.login_window = login_window
         self.worker: SimulationWorker | None = None
         self.sync_worker: SyncWorker | None = None
+        self.ml_train_worker: MLTrainWorker | None = None
+        self.ml_test_worker: MLTestWorker | None = None
+        self._ml_job_seq: int = 0
         self.last_run_records: list[GraspRecord] = []
         self.dataset_records: list[GraspRecord] = []
         self.admin_records: list[GraspRecord] = []
+        self.ml_models: list[MLModelRecord] = []
         self._current_page = "dashboard"
 
         session = self.controller.session
@@ -706,9 +811,9 @@ class MainWindow(QMainWindow):
         layout.addWidget(self._make_page_title("ML Training"))
 
         banner = QLabel(
-            "ML model training & testing is reserved for merging your teammate's scikit-learn "
-            "pipeline via BaseGraspClassifier (src/model/ml_interface.py) and "
-            "AppController.get_ml_training_dataframe()."
+            "Integrated scikit-learn pipeline (ml_training & ml_api): selects the best CV candidate across "
+            "Logistic Regression, Decision Tree, and Random Forest with zero pose-group leakage, saves checkpoints, "
+            "and runs >= 10 unseen pre-closure PyBullet test trials."
         )
         banner.setWordWrap(True)
         banner.setStyleSheet(
@@ -730,15 +835,24 @@ class MainWindow(QMainWindow):
         t_form.setSpacing(10)
 
         self.ml_dataset_combo = QComboBox()
-        self.ml_dataset_combo.addItems(["My Collected Grasps (SQLite)", "All Synced User Grasps"])
+        for ds_key, ds_label in self.controller.available_ml_datasets():
+            self.ml_dataset_combo.addItem(ds_label, userData=ds_key)
+        self.ml_dataset_combo.currentIndexChanged.connect(self._on_ml_selection_changed)
         t_form.addRow("Select dataset:", self.ml_dataset_combo)
 
         self.ml_algo_combo = QComboBox()
-        self.ml_algo_combo.addItems(["Random Forest", "SVM", "Logistic Regression"])
+        for alg_id, alg_label in self.controller.available_ml_algorithms():
+            self.ml_algo_combo.addItem(alg_label, userData=alg_id)
+        # Default to Random Forest cleanly
+        rf_idx = self.ml_algo_combo.findData("random_forest")
+        if rf_idx >= 0:
+            self.ml_algo_combo.setCurrentIndex(rf_idx)
+        self.ml_algo_combo.currentIndexChanged.connect(self._on_ml_selection_changed)
         t_form.addRow("Select Model:", self.ml_algo_combo)
         t_layout.addLayout(t_form)
 
-        self.ml_df_info_lbl = QLabel("Available samples in SQLite for training: 0")
+        self.ml_df_info_lbl = QLabel("Available samples: 0")
+        self.ml_df_info_lbl.setWordWrap(True)
         self.ml_df_info_lbl.setStyleSheet("font-weight: 600; background: transparent;")
         t_layout.addWidget(self.ml_df_info_lbl)
 
@@ -746,7 +860,7 @@ class MainWindow(QMainWindow):
         self.ml_train_btn.setProperty("primary", "true")
         self.ml_train_btn.setMinimumHeight(38)
         self.ml_train_btn.setMinimumWidth(220)
-        self.ml_train_btn.clicked.connect(self._check_ml_readiness)
+        self.ml_train_btn.clicked.connect(self._start_ml_training)
         t_layout.addWidget(self.ml_train_btn, alignment=Qt.AlignmentFlag.AlignLeft)
 
         res_panel = QFrame()
@@ -756,7 +870,7 @@ class MainWindow(QMainWindow):
         rp_layout = QVBoxLayout(res_panel)
         rp_layout.setContentsMargins(12, 10, 12, 10)
         rp_layout.setSpacing(6)
-        self.ml_status_lbl = QLabel("Status: Hook Ready (awaiting teammate classifier merge)")
+        self.ml_status_lbl = QLabel("Status: Ready to train")
         self.ml_val_acc_lbl = QLabel("Validation Accuracy: --")
         self.ml_samples_lbl = QLabel("Training Samples: 0")
         for lbl in (self.ml_status_lbl, self.ml_val_acc_lbl, self.ml_samples_lbl):
@@ -774,12 +888,15 @@ class MainWindow(QMainWindow):
 
         te_top = QHBoxLayout()
         self.ml_trained_model_combo = QComboBox()
-        self.ml_trained_model_combo.addItems(["No trained checkpoint loaded"])
+        self.ml_trained_model_combo.currentIndexChanged.connect(self._on_trained_model_changed)
         self.ml_test_spin = QSpinBox()
         self.ml_test_spin.setRange(10, 100)
         self.ml_test_spin.setValue(10)
+        self.ml_test_spin.setMinimumWidth(88)
         self.ml_test_btn = QPushButton("Test Model")
-        self.ml_test_btn.clicked.connect(self._on_ml_test_clicked)
+        self.ml_test_btn.setProperty("primary", "true")
+        self.ml_test_btn.setEnabled(False)
+        self.ml_test_btn.clicked.connect(self._start_ml_testing)
 
         te_top.addWidget(QLabel("Select Trained Model:"))
         te_top.addWidget(self.ml_trained_model_combo, stretch=1)
@@ -837,7 +954,13 @@ class MainWindow(QMainWindow):
         bottom = QHBoxLayout()
         self.rep_type_combo = QComboBox()
         self.rep_type_combo.addItems(
-            ["Dataset Statistics", "Pairwise Breakdown", "User Activity Logs", "KUKA Reachability Summary"]
+            [
+                "Dataset Statistics",
+                "Model Performance",
+                "Pairwise Breakdown",
+                "User Activity Logs",
+                "KUKA Reachability Summary",
+            ]
         )
         gen_btn = QPushButton("Generate Report")
         gen_btn.setProperty("primary", "true")
@@ -964,10 +1087,10 @@ class MainWindow(QMainWindow):
             Open <b>DataSet</b>, select any row, and click <b>Replay Selected in 3D PyBullet</b> to spawn
             a dedicated KUKA + gripper 3D simulation window for that pose.</p>
 
-            <p><b>9. How does the ML Training tab connect to my teammate's code?</b><br>
-            Collected records are exported cleanly as a 7-column pandas DataFrame
-            (<code>x, y, z, roll, pitch, yaw, success</code>) via
-            <code>AppController.get_ml_training_dataframe()</code> and <code>BaseGraspClassifier</code>.</p>
+            <p><b>9. How does the ML Training &amp; Testing pipeline work?</b><br>
+            The <b>ML Training</b> page integrates scikit-learn Logistic Regression, Decision Tree, and
+            Random Forest classifiers with pose-group deduplicated 5-fold cross-validation, SQLite/Supabase
+            model persistence, and unseen PyBullet testing (>= 10 pre-closure predictions).</p>
 
             <p><b>10. Can I export plots and datasets?</b><br>
             Yes — export the 3D quiver direction chart as PNG from <b>Simulation</b>, CSV datasets from
@@ -1231,40 +1354,212 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Export Error", str(exc))
 
     def _refresh_ml_info(self) -> None:
+        self._refresh_ml_dataset_summary()
+        self._refresh_ml_models_combo()
+
+    def _refresh_ml_dataset_summary(self) -> None:
+        ds_key = str(self.ml_dataset_combo.currentData() or "sqlite:kuka_pr2:cube_small")
         try:
-            df = self.controller.get_ml_training_dataframe()
+            info = self.controller.get_ml_dataset_summary(ds_key)
+        except Exception as exc:
+            self.ml_df_info_lbl.setText(f"Dataset error: {exc}")
+            return
+        self.ml_df_info_lbl.setText(str(info["message"]))
+        self.ml_samples_lbl.setText(
+            f"Available Rows: {info['total_rows']} "
+            f"(Success={info['success_count']}, Failed={info['failure_count']})"
+        )
+
+    def _on_ml_selection_changed(self) -> None:
+        self._ml_job_seq += 1
+        self._refresh_ml_dataset_summary()
+
+    def _refresh_ml_models_combo(self, select_model_id: str | None = None) -> None:
+        try:
+            models = self.controller.get_ml_models(scope="mine")
         except GraspLabError:
             return
-        pos = int((df["success"] == 1).sum()) if len(df) else 0
-        neg = int((df["success"] == 0).sum()) if len(df) else 0
-        self.ml_df_info_lbl.setText(
-            f"Available samples in SQLite for training: {len(df)} (Success={pos}, Failed={neg})"
-        )
-        self.ml_samples_lbl.setText(f"Training Samples: {len(df)}")
+        self.ml_models = models
+        prev_id = select_model_id or self.ml_trained_model_combo.currentData()
+        self.ml_trained_model_combo.blockSignals(True)
+        try:
+            self.ml_trained_model_combo.clear()
+            if not models:
+                self.ml_trained_model_combo.addItem("No trained checkpoint loaded", userData=None)
+            else:
+                for m in models:
+                    val_str = f"{m.validation_accuracy:.1%}" if m.validation_accuracy is not None else "--"
+                    has_ckpt = self.controller.has_local_ml_checkpoint(m)
+                    suffix = "" if has_ckpt else " [checkpoint local to training PC]"
+                    label = f"{m.model_name} | {m.gripper_type}/{m.object_type} (Val: {val_str}){suffix}"
+                    self.ml_trained_model_combo.addItem(label, userData=m.id)
+            if prev_id:
+                idx = self.ml_trained_model_combo.findData(prev_id)
+                if idx >= 0:
+                    self.ml_trained_model_combo.setCurrentIndex(idx)
+        finally:
+            self.ml_trained_model_combo.blockSignals(False)
+        self._on_trained_model_changed()
 
-    def _check_ml_readiness(self) -> None:
-        df = self.controller.get_ml_training_dataframe()
-        pos = int((df["success"] == 1).sum()) if len(df) else 0
-        neg = int((df["success"] == 0).sum()) if len(df) else 0
-        model_choice = self.ml_algo_combo.currentText()
-        self.ml_status_lbl.setText(f"Status: {model_choice} DataFrame verified ({len(df)} rows)")
+    def _on_trained_model_changed(self) -> None:
+        self._ml_job_seq += 1
+        model_id = self.ml_trained_model_combo.currentData()
+        if not model_id:
+            self.ml_test_btn.setEnabled(False)
+            self.ml_test_acc_lbl.setText("Prediction Accuracy: --")
+            return
+        model = next((m for m in self.ml_models if m.id == model_id), None)
+        if model is None:
+            self.ml_test_btn.setEnabled(False)
+            return
+        has_ckpt = self.controller.has_local_ml_checkpoint(model)
+        running = self.ml_test_worker is not None and self.ml_test_worker.isRunning()
+        self.ml_test_btn.setEnabled(has_ckpt and not running)
+        hist = list((model.metrics_json or {}).get("test_history") or [])
+        if hist:
+            last = hist[-1]
+            self.ml_test_acc_lbl.setText(
+                f"Latest Prediction Accuracy: {last['accuracy']:.1%} "
+                f"({last['n_trials']} trials · Physical Success: {last['physical_grasp_success_rate']:.1%})"
+            )
+        elif not has_ckpt:
+            self.ml_test_acc_lbl.setText(
+                "Prediction Accuracy: -- (retrain on this device to enable live PyBullet inference)"
+            )
+        else:
+            self.ml_test_acc_lbl.setText("Prediction Accuracy: -- (ready to run >= 10 unseen trials)")
+
+    def _start_ml_training(self) -> None:
+        if self.ml_train_worker is not None and self.ml_train_worker.isRunning():
+            return
+        ds_key = str(self.ml_dataset_combo.currentData() or "sqlite:kuka_pr2:cube_small")
+        alg_id = str(self.ml_algo_combo.currentData() or "random_forest")
+        self._ml_job_seq += 1
+        token = self._ml_job_seq
+
+        self.ml_train_btn.setEnabled(False)
+        self.ml_train_btn.setText("Training...")
+        self.ml_test_btn.setEnabled(False)
+        self.ml_status_lbl.setText("Status: Running 5-fold CV & holdout evaluation...")
+        self.statusBar().showMessage("Training ML classifier...")
+
+        self.ml_train_worker = MLTrainWorker(self.controller, ds_key, alg_id, token)
+        self.ml_train_worker.finished_ok.connect(self._on_ml_train_finished)
+        self.ml_train_worker.failed.connect(self._on_ml_train_failed)
+        self.ml_train_worker.start()
+
+    def _on_ml_train_finished(self, model: MLModelRecord, sync_note: str, token: int) -> None:
+        self.ml_train_btn.setEnabled(True)
+        self.ml_train_btn.setText("Train Model")
+        if token != self._ml_job_seq or self.controller.session is None:
+            return
+        meta = model.metrics_json or {}
+        cv_acc = meta.get("cv_accuracy")
+        cv_txt = f"{float(cv_acc):.1%}" if cv_acc is not None else "--"
+        val_txt = f"{model.validation_accuracy:.1%}" if model.validation_accuracy is not None else "--"
+        self.ml_status_lbl.setText(f"Status: Trained {model.model_name} ({meta.get('pairing', '')}) — {sync_note}")
+        self.ml_val_acc_lbl.setText(f"Validation Accuracy: {val_txt} (5-Fold CV: {cv_txt})")
+        self.ml_samples_lbl.setText(
+            f"Training Samples: {meta.get('training_rows', model.train_samples)} train / "
+            f"{meta.get('validation_rows', 0)} val (Balanced classes)"
+        )
+        self.statusBar().showMessage(sync_note)
+        self.refresh_dashboard()
+        self._refresh_ml_models_combo(select_model_id=model.id)
         QMessageBox.information(
             self,
-            "ML DataFrame Hook Ready",
-            f"Selected Model: {model_choice}\n"
-            f"DataFrame shape: {df.shape}\nColumns: {list(df.columns)}\n"
-            f"Success={pos}, Failed={neg}\n\n"
-            "Your teammate's scikit-learn training pipeline can plug directly into "
-            "AppController.get_ml_training_dataframe() and BaseGraspClassifier.",
+            "ML Training Complete",
+            f"Model: {model.model_name}\n"
+            f"Pairing: {meta.get('pairing', '')}\n"
+            f"5-Fold CV Accuracy: {cv_txt}\n"
+            f"Validation Accuracy: {val_txt}\n\n{sync_note}\n"
+            "Switch to the Testing tab to run >= 10 unseen PyBullet grasps.",
         )
 
-    def _on_ml_test_clicked(self) -> None:
+    def _on_ml_train_failed(self, err_msg: str, token: int) -> None:
+        self.ml_train_btn.setEnabled(True)
+        self.ml_train_btn.setText("Train Model")
+        self._on_trained_model_changed()
+        if token != self._ml_job_seq:
+            return
+        self.ml_status_lbl.setText(f"Status: Error — {err_msg.splitlines()[0]}")
+        QMessageBox.warning(self, "ML Training Failed", err_msg)
+
+    def _start_ml_testing(self) -> None:
+        if self.ml_test_worker is not None and self.ml_test_worker.isRunning():
+            return
+        model_id = self.ml_trained_model_combo.currentData()
+        if not model_id:
+            QMessageBox.information(self, "No Model", "Please train a model first.")
+            return
+        n_trials = int(self.ml_test_spin.value())
+        self._ml_job_seq += 1
+        token = self._ml_job_seq
+
+        self.ml_test_btn.setEnabled(False)
+        self.ml_test_btn.setText("Running PyBullet...")
+        self.ml_train_btn.setEnabled(False)
+        self.ml_test_acc_lbl.setText(
+            f"Running {n_trials} unseen PyBullet grasps (predicting pre-closure)..."
+        )
+        self.statusBar().showMessage(f"Executing {n_trials} unseen ML test grasps in PyBullet...")
+
+        self.ml_test_worker = MLTestWorker(self.controller, str(model_id), n_trials, token)
+        self.ml_test_worker.finished_ok.connect(self._on_ml_test_finished)
+        self.ml_test_worker.failed.connect(self._on_ml_test_failed)
+        self.ml_test_worker.start()
+
+    def _on_ml_test_finished(self, result: dict[str, Any], sync_note: str, token: int) -> None:
+        self.ml_test_btn.setText("Test Model")
+        self.ml_train_btn.setEnabled(True)
+        if token != self._ml_job_seq or self.controller.session is None:
+            return
+        trials = list(result.get("trials") or [])
+        self.ml_test_table.setUpdatesEnabled(False)
+        try:
+            self.ml_test_table.setRowCount(len(trials))
+            for idx, tr in enumerate(trials):
+                pred = int(tr["prediction"])
+                prob = tr.get("probability")
+                pred_str = (
+                    f"{'Success (1)' if pred == 1 else 'Fail (0)'}"
+                    + (f" [{float(prob):.2f}]" if prob is not None else "")
+                )
+                actual_str = "Success (1)" if int(tr["actual_success"]) == 1 else "Fail (0)"
+                corr_str = "Yes" if tr["correct"] else "No"
+                vals = [tr["trial_no"], pred_str, actual_str, corr_str]
+                for c, val in enumerate(vals):
+                    self.ml_test_table.setItem(idx, c, QTableWidgetItem(str(val)))
+        finally:
+            self.ml_test_table.setUpdatesEnabled(True)
+
+        correct_cnt = sum(1 for t in trials if t["correct"])
+        acc = float(result["accuracy"])
+        phys_rate = float(result["physical_grasp_success_rate"])
+        self.ml_test_acc_lbl.setText(
+            f"Prediction Accuracy: {acc:.1%} ({correct_cnt}/{len(trials)}) · "
+            f"Physical Grasp Success Rate: {phys_rate:.1%}"
+        )
+        self.statusBar().showMessage(sync_note)
+        self.refresh_dashboard()
+        self._refresh_ml_models_combo(select_model_id=str(result["model_id"]))
         QMessageBox.information(
             self,
-            "ML Testing Hook",
-            "Live classifier evaluation will execute once your teammate's BaseGraspClassifier "
-            "implementation is merged into this repository.",
+            "Unseen ML Test Complete",
+            f"Model: {result['model_name']}\n"
+            f"Test Seed: {result['seed']}\n"
+            f"Unseen Test Accuracy: {acc:.1%} ({correct_cnt}/{len(trials)})\n"
+            f"Physical Grasp Success Rate: {phys_rate:.1%}\n\n{sync_note}",
         )
+
+    def _on_ml_test_failed(self, err_msg: str, token: int) -> None:
+        self.ml_test_btn.setText("Test Model")
+        self.ml_train_btn.setEnabled(True)
+        self._on_trained_model_changed()
+        if token != self._ml_job_seq:
+            return
+        self.ml_test_acc_lbl.setText("Prediction Accuracy: --")
+        QMessageBox.warning(self, "ML Testing Failed", err_msg)
 
     def _generate_report(self) -> None:
         try:
@@ -1281,9 +1576,32 @@ class MainWindow(QMainWindow):
         lines.append(f"Failed Grasps: {summary['failed_grasps']}")
         lines.append(f"Overall Success Rate: {rate:.2f}%" if rate is not None else "Overall Success Rate: --")
         lines.append(f"Total Simulation Runs: {summary['total_runs']}")
+        lines.append(f"Trained ML Models: {summary['trained_models']}")
+        latest_val = summary.get("latest_validation_accuracy")
+        lines.append(
+            f"Latest ML Validation Accuracy: {latest_val:.1%}"
+            if latest_val is not None
+            else "Latest ML Validation Accuracy: --"
+        )
         lines.append("")
 
-        if kind == "Pairwise Breakdown":
+        if kind == "Model Performance":
+            models = self.controller.get_ml_models(scope="mine")
+            lines.append("--- Trained ML Classifiers ---")
+            if not models:
+                lines.append("No trained ML models recorded yet.")
+            for m in models:
+                meta = m.metrics_json or {}
+                cv_val = meta.get("cv_accuracy")
+                cv_str = f"{float(cv_val):.1%}" if cv_val is not None else "--"
+                val_str = f"{m.validation_accuracy:.1%}" if m.validation_accuracy is not None else "--"
+                test_acc = meta.get("latest_test_accuracy")
+                test_str = f"{float(test_acc):.1%}" if test_acc is not None else "Not tested yet"
+                lines.append(
+                    f"• {m.model_name} ({m.gripper_type}/{m.object_type}) | "
+                    f"Train={m.train_samples} | CV={cv_str} | Val={val_str} | Test={test_str}"
+                )
+        elif kind == "Pairwise Breakdown":
             lines.append("--- Breakdown by Gripper + Object ---")
             for pair, stats in summary["breakdown_by_pair"].items():
                 p_rate = (stats["success"] / stats["total"] * 100.0) if stats["total"] else 0.0
@@ -1391,10 +1709,19 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Sync failed: {err}")
         QMessageBox.warning(self, "Sync Failed", err)
 
-    def _handle_logout(self) -> None:
+    def _stop_active_workers(self) -> None:
+        self._ml_job_seq += 1
         if self.worker is not None and self.worker.isRunning():
             self.worker.cancel()
             self.worker.wait(2000)
+        if self.ml_test_worker is not None and self.ml_test_worker.isRunning():
+            self.ml_test_worker.cancel()
+            self.ml_test_worker.wait(2000)
+        if self.ml_train_worker is not None and self.ml_train_worker.isRunning():
+            self.ml_train_worker.wait(2000)
+
+    def _handle_logout(self) -> None:
+        self._stop_active_workers()
         self.controller.logout()
         if self.login_window is not None:
             if hasattr(self.login_window, "clear_passwords"):
@@ -1403,7 +1730,5 @@ class MainWindow(QMainWindow):
         self.close()
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
-        if self.worker is not None and self.worker.isRunning():
-            self.worker.cancel()
-            self.worker.wait(2000)
+        self._stop_active_workers()
         super().closeEvent(event)

@@ -1,0 +1,10 @@
+# Enforce LF line endings so SHA-256 artifact manifests match across Windows/macOS/Linux
+output/** text eol=lf
+*.csv text eol=lf
+*.json text eol=lf
+*.jsonl text eol=lf
+*.py text eol=lf
+*.urdf text eol=lf
+*.md text eol=lf
+*.sql text eol=lf
+version1_gripper text eol=lf

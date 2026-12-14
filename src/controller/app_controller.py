@@ -18,6 +18,7 @@ from src.model.entities import (
     UserProfile,
 )
 from src.model.grippers import GRIPPER_REGISTRY
+from src.model.ml_service import GraspMLService
 from src.model.objects import OBJECT_REGISTRY
 from src.model.simulator import CancelCheck, GraspSimulator, ProgressCallback
 from src.model.sync_repository import SyncRepository, SyncResult
@@ -34,6 +35,7 @@ class AppController:
         self.auth_service = AuthService(self.config, self.local_db)
         self.repository = SyncRepository(self.config, self.local_db)
         self.simulator = GraspSimulator()
+        self.ml_service = GraspMLService(self.config, self.simulator)
         self.session: AuthSession | None = None
 
     def _require_session(self) -> AuthSession:
@@ -195,6 +197,138 @@ class AppController:
     def get_ml_models(self, scope: str = "mine") -> list[MLModelRecord]:
         session = self._require_session()
         return self.repository.get_ml_models(session, scope=scope)
+
+    def available_ml_algorithms(self) -> list[tuple[str, str]]:
+        """Return [(model_id, display_name)] matching ml_api.list_models()."""
+        return self.ml_service.list_algorithms()
+
+    def available_ml_datasets(self) -> list[tuple[str, str]]:
+        """Return dataset selector options combining SQLite pairs and ml_api reference cohorts."""
+        return self.ml_service.list_datasets()
+
+    def get_ml_dataset_summary(self, dataset_key: str) -> dict[str, Any]:
+        """Inspect sample readiness and class balance for the chosen dataset option."""
+        session = self._require_session()
+        mode, g_or_id, o_type = self.ml_service.parse_dataset_key(dataset_key)
+        if mode == "sqlite":
+            df = self.repository.export_grasps_dataframe(
+                session,
+                scope="mine",
+                gripper_type=g_or_id,
+                object_type=o_type,
+            )
+            return self.ml_service.inspect_dataset(dataset_key, sqlite_df=df)
+        return self.ml_service.inspect_dataset(dataset_key)
+
+    def has_local_ml_checkpoint(self, model: MLModelRecord) -> bool:
+        """Return True if trained estimator weights exist locally on disk."""
+        return self.ml_service.has_local_checkpoint(model)
+
+    def train_ml_model(
+        self,
+        dataset_key: str,
+        algorithm_id: str,
+        seed: int = 42,
+    ) -> tuple[MLModelRecord, str]:
+        """Train an ML grasp classifier on SQLite records or a verified ml_api cohort."""
+        session = self._require_session()
+        mode, g_or_id, o_type = self.ml_service.parse_dataset_key(dataset_key)
+        if mode == "ml_api":
+            assert g_or_id is not None
+            model = self.ml_service.train_from_ml_api(session.user.id, g_or_id, algorithm_id)
+        else:
+            recs = self.repository.get_grasp_records(
+                session,
+                scope="mine",
+                gripper_type=g_or_id,
+                object_type=o_type,
+            )
+            df = self.repository.export_grasps_dataframe(
+                session,
+                scope="mine",
+                gripper_type=g_or_id,
+                object_type=o_type,
+            )
+            resolved_g, resolved_o = g_or_id, o_type
+            if (resolved_g is None or resolved_o is None) and recs:
+                pair_counts: dict[tuple[str, str], int] = {}
+                for rec in recs:
+                    pair = (rec.gripper_type, rec.object_type)
+                    pair_counts[pair] = pair_counts.get(pair, 0) + 1
+                resolved_g, resolved_o = max(pair_counts, key=lambda k: pair_counts[k])
+            model = self.ml_service.train_from_sqlite(
+                session.user.id,
+                df=df,
+                algorithm_id=algorithm_id,
+                gripper_type=resolved_g,
+                object_type=resolved_o,
+                seed=seed,
+            )
+
+        sync_note = self.repository.save_ml_model(session, model, log_action="ml_model_trained")
+        return model, sync_note
+
+    def test_ml_model(self, model_id: str, n_trials: int = 10) -> tuple[dict[str, Any], str]:
+        """Evaluate a trained ML model on >= 10 unseen PyBullet grasps."""
+        session = self._require_session()
+        model = self.local_db.get_ml_model_by_id(model_id)
+        if model is None:
+            raise ValidationError("Selected ML model was not found in SQLite.")
+        if not session.user.is_admin and model.user_id != session.user.id:
+            raise PermissionDeniedError("You can only test your own trained models.")
+
+        updated_model, result = self.ml_service.test_model_record(model, n_trials=int(n_trials))
+        sync_note = self.repository.save_ml_model(
+            session,
+            updated_model,
+            log_action="ml_model_tested",
+            log_details={
+                "model_id": updated_model.id,
+                "model_name": updated_model.model_name,
+                "n_trials": result["n_trials"],
+                "accuracy": result["accuracy"],
+                "physical_grasp_success_rate": result["physical_grasp_success_rate"],
+                "seed": result["seed"],
+            },
+        )
+        return result, sync_note
+
+    def save_ml_test_summary(self, model_id: str, updated_meta: dict[str, Any], test_result: dict[str, Any]) -> str:
+        """Persist updated test history produced by an isolated --worker-ml-test subprocess."""
+        session = self._require_session()
+        model = self.local_db.get_ml_model_by_id(model_id)
+        if model is None:
+            raise ValidationError("Selected ML model was not found in SQLite.")
+        if not session.user.is_admin and model.user_id != session.user.id:
+            raise PermissionDeniedError("You can only update your own trained models.")
+
+        updated = MLModelRecord(
+            id=model.id,
+            user_id=model.user_id,
+            model_name=model.model_name,
+            algorithm=model.algorithm,
+            gripper_type=model.gripper_type,
+            object_type=model.object_type,
+            train_samples=model.train_samples,
+            validation_accuracy=model.validation_accuracy,
+            metrics_json=updated_meta,
+            created_at=model.created_at,
+            synced=0,
+            owner_email=model.owner_email,
+        )
+        return self.repository.save_ml_model(
+            session,
+            updated,
+            log_action="ml_model_tested",
+            log_details={
+                "model_id": updated.id,
+                "model_name": updated.model_name,
+                "n_trials": test_result["n_trials"],
+                "accuracy": test_result["accuracy"],
+                "physical_grasp_success_rate": test_result["physical_grasp_success_rate"],
+                "seed": test_result["seed"],
+            },
+        )
 
     def get_activity_logs(self, scope: str = "mine", limit: int = 200) -> list[ActivityLog]:
         session = self._require_session()
