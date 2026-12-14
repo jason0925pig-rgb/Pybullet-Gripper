@@ -8,18 +8,19 @@ import joblib
 import numpy as np
 import pandas as pd
 from sklearn.base import clone
+from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import StratifiedKFold
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import StandardScaler
+from sklearn.preprocessing import FunctionTransformer, StandardScaler
 from sklearn.tree import DecisionTreeClassifier
 
 from artifact_paths import artifact_key
 from train_baseline import ROOT, FEATURE_COLUMNS, evaluate, load_development, sha256
 
 
-def candidates(seed=42, model_family="all"):
+def candidates(seed=42, model_family="all", *, pairing=None):
     """Keep the small search space agreed before observing CV scores."""
     if model_family == "random_forest":
         return {
@@ -29,8 +30,17 @@ def candidates(seed=42, model_family="all"):
             for depth in [2, 3, 4]
         }
     result = {}
+    use_abs_pitch = pairing == "WSG-50/grasp_cylinder"
+    prefix = "logistic_abs_pitch" if use_abs_pitch else "logistic"
     for value in [0.1, 1.0, 10.0]:
-        result[f"logistic_C_{value:g}"] = Pipeline([
+        steps = []
+        if use_abs_pitch:
+            # Both tilt directions can fail, so retain signed pitch and add its magnitude.
+            steps.append(("features", ColumnTransformer([
+                ("pose", "passthrough", FEATURE_COLUMNS),
+                ("abs_pitch", FunctionTransformer(np.abs), ["pitch"]),
+            ])))
+        result[f"{prefix}_C_{value:g}"] = Pipeline(steps + [
             ("scaler", StandardScaler()),
             ("classifier", LogisticRegression(C=value, max_iter=1000, random_state=seed)),
         ])
@@ -46,7 +56,7 @@ def candidates(seed=42, model_family="all"):
     raise ValueError(f"Unknown model family: {model_family}")
 
 
-def compare_candidates(X, y, provenance, seed=42, model_family="all"):
+def compare_candidates(X, y, provenance, seed=42, model_family="all", *, pairing=None):
     """Accept training data only; clone and fit preprocessing inside each fold."""
     splitter = StratifiedKFold(n_splits=5, shuffle=True, random_state=seed)
     if y.value_counts().min() < 5 or set(y) != {0, 1}:
@@ -59,7 +69,7 @@ def compare_candidates(X, y, provenance, seed=42, model_family="all"):
             raise ValueError("Pose groups cross CV folds; a group-aware splitter is required.")
         assignment.loc[validation, "cv_validation_fold"] = fold
     score_rows, prediction_rows = [], []
-    models = candidates(seed, model_family)
+    models = candidates(seed, model_family, pairing=pairing)
     for name, prototype in models.items():
         for fold, (train, validation) in enumerate(splits, 1):
             model = clone(prototype)
@@ -121,9 +131,10 @@ def run_search(dataset_dir, baseline_dir, output_dir, seed=42, model_family="all
     output = Path(output_dir)
     output.mkdir(parents=True, exist_ok=False)
     scores, summary, assignment, predictions = compare_candidates(
-        train_X, train_y, training_provenance, seed, model_family)
+        train_X, train_y, training_provenance, seed, model_family, pairing=data_manifest["pairing"])
     best_name = summary.iloc[0].candidate
-    selected = clone(candidates(seed, model_family)[best_name])
+    models = candidates(seed, model_family, pairing=data_manifest["pairing"])
+    selected = clone(models[best_name])
     selected.fit(train_X, train_y)
     bundle = {"estimator": selected, "candidate": best_name,
               "feature_columns": FEATURE_COLUMNS, "pairing": data_manifest["pairing"],
@@ -145,7 +156,7 @@ def run_search(dataset_dir, baseline_dir, output_dir, seed=42, model_family="all
                 "outer_validation_evaluated": False, "independent_test_performed": False,
                 "selection_rule": "highest mean CV accuracy; exact ties use fixed declaration order",
                 "model_family": model_family,
-                "candidate_order": list(candidates(seed, model_family)), "selected_candidate": best_name,
+                "candidate_order": list(models), "selected_candidate": best_name,
                 "selected_mean_cv_accuracy": float(summary.iloc[0].mean_accuracy),
                 "std_definition": "population standard deviation of five fold accuracies, ddof=0",
                 "warning": "selection CV score is not an unbiased final performance estimate",

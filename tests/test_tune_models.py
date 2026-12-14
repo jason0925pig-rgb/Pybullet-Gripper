@@ -29,6 +29,17 @@ class TuningTests(unittest.TestCase):
         self.provenance = pd.DataFrame({"dataset_row_number": np.arange(1, 41),
                                         "pose_group_id": [str(i) for i in range(40)]})
 
+    def test_absolute_pitch_only_for_wsg_logistic(self):
+        models = tuning.candidates(pairing="WSG-50/grasp_cylinder")
+        pose = self.X.iloc[:2].astype(float).copy()
+        pose["pitch"] = [-0.2, 0.2]
+        features = models["logistic_abs_pitch_C_1"]["features"].fit_transform(pose)
+        np.testing.assert_allclose(features[:, :6], pose)
+        np.testing.assert_allclose(features[:, 6], [0.2, 0.2])
+        self.assertNotIn("features", tuning.candidates()["logistic_C_1"].named_steps)
+        self.assertEqual(models["tree_depth_2"].get_params(),
+                         tuning.candidates()["tree_depth_2"].get_params())
+
     def test_same_folds_and_one_out_of_fold_prediction_per_candidate_and_row(self):
         scores, summary, assignments, predictions = tuning.compare_candidates(
             self.X, self.y, self.provenance)

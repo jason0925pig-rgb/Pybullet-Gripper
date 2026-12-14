@@ -164,5 +164,24 @@ class CurrentCollectionTests(unittest.TestCase):
         # cannot be independently reconstructed from the CSV alone.
 
 
+class BatchRegistrationTests(unittest.TestCase):
+    def test_simulation_error_blocks_registration_even_with_enough_rows(self):
+        from ml_api import _register_batch
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "snapshot"
+            target.mkdir()
+            (root / "config.json").write_text('{"n_samples": 1}')
+            pd.DataFrame(columns=COLUMNS).to_csv(root / "grasps.csv", index=False)
+            audit = pd.DataFrame({
+                "attempt_id": [1, 2], "run_status": ["error", "completed"],
+                "gripper": "PR2", "object": "cube_small", **dict.fromkeys(COLUMNS, 0),
+            })
+            audit.to_csv(root / "attempts.csv", index=False)
+            with self.assertRaisesRegex(ValueError, "Simulation errors"):
+                _register_batch(root, target)
+
+
 if __name__ == "__main__":
     unittest.main()

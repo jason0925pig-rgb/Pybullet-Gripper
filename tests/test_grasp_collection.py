@@ -109,5 +109,36 @@ class CollectionTests(unittest.TestCase):
             self.assertNotIn("success", audit.columns)
 
 
+class WSGOpeningTests(unittest.TestCase):
+    def test_opening_boundary_and_single_settle(self):
+        from wsg_gripper_v2 import WSGHand
+        from leap_gripper import LeapHand
+
+        hand = WSGHand()
+        hand.gripper_id = 1
+        with patch.object(LeapHand, "rejection_status", return_value=None), \
+                patch.object(LeapHand, "wait") as wait, \
+                patch.object(p, "getJointStates", return_value=[(-0.001,), (0.001,)]) as joints:
+            self.assertIsNone(hand.rejection_status(None, None))
+            hand.wait(1.0)
+            wait.assert_called_once_with(1.0)
+            joints.return_value = [(0.,), (-0.00101,)]
+            self.assertEqual(hand.rejection_status(None, None), "rejected_opening_error")
+
+    def test_cylinder_inertia_and_force(self):
+        from wsg_gripper_v2 import WSGHand
+
+        hand = WSGHand(seed=42)
+        try:
+            hand.connect()
+            info = p.getDynamicsInfo(hand.box_id, -1, physicsClientId=hand.client_id)
+            np.testing.assert_allclose(info[2], [0.0001092, 0.0001092, 0.0000648])
+            for index in (4, 6):
+                joint = p.getJointInfo(hand.gripper_id, index, physicsClientId=hand.client_id)
+                self.assertEqual(hand.JOINT_FORCE, joint[10])
+        finally:
+            hand.disconnect()
+
+
 if __name__ == "__main__":
     unittest.main()
