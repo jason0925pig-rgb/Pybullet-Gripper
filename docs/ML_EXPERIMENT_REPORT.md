@@ -1,12 +1,55 @@
-# PR2/cube simulation and classification report
+# Grasp simulation and classification report
 
 ## Scope
 
-This report records the original PR2/cube command-line experiment and the
-separate LEAP run with the pilot cylinder. GUI integration of the user
+The two project pairs are PR2/cube and WSG-50/cylinder. LEAP results provide
+a historical comparison. GUI integration of the user
 training and prediction workflow remains separate from these experiments.
 
-## Stages 1–2 · Simulation and data
+## Integrated GUI model benchmark
+
+[Full metrics](../output/integration_v1/comparison.csv) include precision, recall,
+F1 and confusion counts. Each pair used 120 successes and 120 failures,
+with 192 training rows and 48 validation rows. Five-fold CV selected settings
+within each family. All three predictions were recorded before closure on
+each of 100 new attempts per pair. Test sampling preserved natural class ratios.
+
+| Pair | Classifier | CV | Validation | Test |
+| --- | --- | ---: | ---: | ---: |
+| PR2 / cube | Logistic regression | 65.64% | 66.67% | 66% |
+| PR2 / cube | Decision tree | 64.60% | 62.50% | 68% |
+| PR2 / cube | Random forest | 61.40% | 75.00% | 73% |
+| WSG-50 / cylinder | Logistic regression with absolute pitch | 96.88% | 100% | 94% |
+| WSG-50 / cylinder | Decision tree | 98.43% | 100% | 100% |
+| WSG-50 / cylinder | Random forest | 97.91% | 100% | 96% |
+
+PR2 yielded 213/500 successes during collection (14201) and 44/100 during
+testing (14211). WSG-50 yielded 181/700 (14202) and 25/100 (14212).
+WSG-50 used the cylinder URDF inertia, 1 N per slider and a 1 mm opening
+check. This check excluded 34 development and six test candidates in
+addition to collision filtering. The scores apply to accepted poses under
+fixed physics. Pitch alone was highly predictive in earlier trials, so the
+high scores provide limited evidence for transfer to other objects or loads.
+
+## Current PR2 cube protocol
+
+The approach radius remains 0.33–0.60 m. The selected endpoint is 0.32 m.
+The sampling study used seed 10431 for development, 10432 for offline
+screening and 10433 for pre-closure confirmation. Its cube model scored
+78/100 at 0.32 m and 70/100 at 0.33 m in confirmation.
+
+The separate v2 run used 192 training and 48 validation rows drawn from
+freshly simulated batches with the original development seeds. The fixed
+sine/cosine forest scored 35/48 on validation and 71/100 on seed 10434.
+Use the named sine/cosine prediction column in the comparison CSV.
+The primary prediction column in that file is logistic regression.
+
+[Validation](../output/pr2_cube_v2/validation.csv) ·
+[Independent predictions](../output/pr2_cube_v2/independent/test_predictions.csv)
+
+## Historical PR2 cube experiment (0.33 m)
+
+### Stages 1–2 · Simulation and data
 
 The sampler generates an approach pose around the cube. The simulator settles
 at the intended grasp and measures the gripper base relative to the object
@@ -68,7 +111,28 @@ These results cover one gripper/object pairing.
 [Paired predictions](../output/independent_comparison_pr2_cube_v1_seed9002/test_predictions.csv) ·
 [Paired metrics and audit](../output/independent_comparison_pr2_cube_v1_seed9002/test_summary.json)
 
-## Separate LEAP/cylinder experiment
+## Historical WSG-50 and cylinder (1.5 N)
+
+The force pilot produced 60/60 successes at both 5 and 10 N. We chose 1.5 N
+per slider after 22/40 pilot successes to obtain both classes. Of 1,745
+candidates, 1,245 failed the floor check. The 500 valid trials yielded 326
+successes and 174 failures, all due to insufficient lift. The balanced split
+used 192 training and 48 validation rows. Five-fold CV selected a depth-4
+random forest (98.95%). Validation scored 46/48. Independent predictions
+scored 30/30 (seed 9201) and 97/100 (seed 9203, 64 physical successes).
+
+The model distinguishes lift outcomes under fixed settings. Different floor
+filters and failure modes limit direct comparisons with LEAP. In a paired
+100-pose sweep (seed 9301), accuracy was 99% at 1.5 N and 144 g, 75–91%
+when varying force and 85–95% when varying mass by 10% or 20%. At 1.8 N
+always predicting success scored 96% versus 75% for the frozen model.
+Revalidate when changing the physics.
+
+[Validation](../output/wsg50_cylinder_v1/validation/metrics.csv) ·
+[Independent test](../output/wsg50_cylinder_v1/independent_9203/test_predictions.csv) ·
+[Robustness](../output/wsg50_robustness_seed9301/comparison.csv)
+
+## Historical LEAP/cylinder experiment
 
 The LEAP run used the current 0.144 kg pilot cylinder. Two development batches
 (seeds 2001 and 2002) produced 500 valid trials, with 241 successes and 259

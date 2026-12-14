@@ -1,0 +1,12 @@
+{
+  "run_id": "batch_pr2",
+  "pairing": "PR2/cube_small",
+  "completed_trials": 500,
+  "collector_sha256": "cff13ddb5b8219fb552330e192206577a40fa955c5055fd12e0717f9d5a57c96",
+  "hashes": {
+    "config.json": "a840da876494fdbb9619e96664a9b4042391011dfd2b647883df5e373440b11f",
+    "grasps.csv": "0eb608495769ce556bfe03bb048558019dbee4e2254632cda707b0a8d955fbed",
+    "attempts.csv": "f0f71b51997ee393f193b8574372ed92fc91af26ffca500f4501d66694d9d73c",
+    "provenance.csv": "37565914fe6b14e009d64ff56509fcf692ec3f55cb8bc3b5b281a253244efc29"
+  }
+}

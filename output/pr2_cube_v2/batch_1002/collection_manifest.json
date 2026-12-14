@@ -1,0 +1,12 @@
+{
+  "run_id": "cube_small_1002",
+  "pairing": "PR2/cube_small",
+  "completed_trials": 100,
+  "collector_sha256": "cff13ddb5b8219fb552330e192206577a40fa955c5055fd12e0717f9d5a57c96",
+  "hashes": {
+    "grasps.csv": "ab85e22018b1bf7cafc637db0b2a84096babed3f0ccb5a2d4bf72b53e09d9a51",
+    "provenance.csv": "e9774a2cf03ab95c6faf385d39a4fda067eab537b2f74448076173e84bc81b6e",
+    "config.json": "1fe0a81361bb3cf51134a56fa52cfd0e9edb6d9364962d78e3961c973f60095a",
+    "attempts.csv": "2b7d124af6b1772a3814fb1d713f643bc6724681628833032923c8736ae95532"
+  }
+}

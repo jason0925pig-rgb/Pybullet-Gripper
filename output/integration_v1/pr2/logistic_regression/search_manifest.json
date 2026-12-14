@@ -1,0 +1,31 @@
+{
+  "model_run_id": "ac42ed19d582439aa868d4abc096e234",
+  "dataset_id": "integration_v1/pr2/balanced",
+  "model_id": "logistic_regression",
+  "candidate": "logistic_C_10",
+  "pairing": "PR2/cube_small",
+  "training_rows": 192,
+  "validation_rows": 48,
+  "validation_accuracy": 0.6666666666666666,
+  "cv_accuracy": 0.6564102564102564,
+  "selected_candidate": "logistic_C_10",
+  "cohort": "output/integration_v1/pr2/cohort_manifest.json",
+  "source_hashes": {
+    "output/integration_v1/pr2/balanced/dataset_manifest.json": "81e9b4a86d9bf485c1ec8d04e03623775afc8a2f6c94946961e0f7fd2712426a",
+    "output/integration_v1/pr2/balanced/development.csv": "67f8f322cc69f7a7eee8a338f1e3265c9cfb0d0be5cdc65d698b8d67c0e6f2d3",
+    "output/integration_v1/pr2/balanced/provenance.csv": "894cf4a047a2dc3d81e622cf846edba2cd9cb767041989f86cf902734135000d",
+    "output/integration_v1/pr2/balanced/source_inventory.csv": "b6bcde00c8f901be9bde7e63ac98c2f817c4a69db2f3ee6f4566fc4a03e5a16c",
+    "output/integration_v1/pr2/balanced/near_pose_pairs.csv": "5a56b98881f8890de24b9b61463d6c701d525c06eba1d31e16847c99f80794ed",
+    "output/integration_v1/pr2/cohort_manifest.json": "0135b0855b76671ce9a6e306c660aac3975845ce8adcd6d6242c298a5eaf26a2",
+    "version1_gripper": "962025d2c3093aba78af49e4150382e82e4803370788a44390bfe6739af0e2b9",
+    "pr2_gripper.py": "cff13ddb5b8219fb552330e192206577a40fa955c5055fd12e0717f9d5a57c96",
+    "output/integration_v1/pr2/collection_manifest.json": "36a7a801a57c57d5427ed3bc3ac1401826713409e49b0087afd138b2c93c6fec",
+    "output/integration_v1/pr2/config.json": "a840da876494fdbb9619e96664a9b4042391011dfd2b647883df5e373440b11f",
+    "output/integration_v1/pr2/grasps.csv": "0eb608495769ce556bfe03bb048558019dbee4e2254632cda707b0a8d955fbed",
+    "output/integration_v1/pr2/attempts.csv": "f0f71b51997ee393f193b8574372ed92fc91af26ffca500f4501d66694d9d73c",
+    "output/integration_v1/pr2/provenance.csv": "37565914fe6b14e009d64ff56509fcf692ec3f55cb8bc3b5b281a253244efc29"
+  },
+  "output_hashes": {
+    "selected_training_model.joblib": "f0e9afa8cce26009a9beb5028c57bf39b6a3d1238f091e59341c33e00317c625"
+  }
+}

@@ -1,4 +1,10 @@
-# PR2 grasp data collection
+# Grasp data collection
+
+## PR2 and cube
+
+Use `pr2_gripper.py` for new runs. Its independent `endpoint_m` value defaults
+to 0.32 m. Sampling still uses `r_min=0.33` and `r_max=0.60` in metres.
+Historical PR2 configurations without `endpoint_m` use their recorded `r_min`.
 
 The collector preserves the original hemisphere approach sampling, PR2 finger
 commands, inward approach and vertical lift. It does not change `main.py` or the
@@ -10,7 +16,7 @@ pandas and PyBullet; pandas is already required by the coursework.
 From this repository:
 
 ```bash
-python version1_gripper --direct --samples 20 --seed 42 --output output/pr2_cube_demo_recheck
+python pr2_gripper.py --direct --samples 20 --seed 42 --output output/pr2_cube_demo_recheck
 ```
 
 Omit `--direct` to inspect motions in the GUI. A GUI run deliberately sleeps
@@ -37,8 +43,7 @@ training and inference. Planned approach coordinates and final grasp targets are
 world-frame commands, not measured classifier inputs.
 
 The sampling distribution is uniform in the original upper hemisphere shell.
-The final target radius is always R_MIN; varying the approach radius does not vary
-the final grasp radius. Rejection changes the distribution of accepted trials.
+The final radius is controlled separately by `endpoint_m`. Rejection changes the distribution of accepted trials.
 
 ## Binary ground truth
 
@@ -81,10 +86,8 @@ calling it advances the simulation while evaluating a new post-lift window.
 
 The collector does not fabricate balanced labels or discard failures to force 1:1.
 Retain raw records, then prepare a balanced development dataset separately; do not
-rebalance an independent test set by cherry-picking outcomes. This script supports
-only the original PR2/cube pair and does not yet implement training or inference.
-The formal test-time feature availability question (planned versus measured pose)
-needs to be agreed with the team/course staff before evaluating a deployed planner.
+rebalance an independent test set by cherry-picking outcomes. The independent test runner predicts from
+the settled pose immediately before finger closure.
 
 ## Validation
 
@@ -96,6 +99,20 @@ Tests cover stable hold, floor support, insufficient lift, loss of contact, rela
 slip and later dropping using controlled observations; a real DIRECT world checks
 relative transforms in a rotated reference frame, bounded rejection, and error
 records/connection cleanup. Run the collector itself for an end-to-end physics check.
+
+## WSG-50 and cylinder
+
+The default cylinder collector is `WSGHand` in `wsg_gripper_v2.py`. It uses
+PyBullet's `gripper/wsg50_one_motor_gripper_new_free_base.sdf`, drives sliders
+4 and 6 directly with a 1.0 N limit each, and targets a tool center 0.24 m
+along local +Z. The cylinder is 60 mm in diameter, 80 mm tall and 144 g.
+The collector applies the cylinder URDF diagonal inertia before stepping.
+After one second of settling, both sliders must be within 1 mm of zero.
+Attempts marked `rejected_opening_error` are excluded from training and testing.
+The same protocol applies during independent evaluation. Version 1 uses the
+original `wsg_gripper.py` and remains available for historical tests.
+Keep `leap_gripper.py` available for shared sampling and collision checks.
+Use `run_cylinder_experiment.py` for collection through independent testing.
 
 ## LEAP Hand pilot
 
@@ -116,9 +133,8 @@ The original `cylinder.urdf` is the separate Seminar 2 asset. Confirm the pilot
 physics and check representative grasps visually before formal collection.
 
 The pilot writes `grasps.csv`, `attempts.csv` and `config.json`. Keep these trials
-separate from the frozen PR2/cube datasets and models. The independent prediction
-runner still targets PR2/cube. This entry point prepares and checks LEAP trials
-for a future training and evaluation run.
+separate from the frozen PR2/cube datasets and models. The historical LEAP model and datasets
+remain available for replay with the original collection settings.
 
 ### Pilot review before formal collection
 
