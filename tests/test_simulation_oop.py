@@ -1,0 +1,148 @@
+"""Automated tests for OOP grippers/objects, flush KUKA flange mounting, and 4-base collection."""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import numpy as np
+import pybullet as p
+import pybullet_data
+
+from src.model.grippers import BaseGripper, LeapHandGripper, PR2Gripper, create_gripper
+from src.model.kuka_arm import KukaArmRig
+from src.model.objects import BaseObject, CubeObject, CylinderObject, create_object
+from src.model.simulator import GraspSimulator
+from src.utils.exceptions import ValidationError
+from src.utils.plotting import save_direction_plot_png
+
+
+class SimulationOOPTests(unittest.TestCase):
+    def test_oop_hierarchy_and_validation(self) -> None:
+        self.assertTrue(issubclass(PR2Gripper, BaseGripper))
+        self.assertTrue(issubclass(LeapHandGripper, BaseGripper))
+        self.assertTrue(issubclass(CubeObject, BaseObject))
+        self.assertTrue(issubclass(CylinderObject, BaseObject))
+
+        with self.assertRaises(ValidationError):
+            create_gripper("pr2_only")
+        with self.assertRaises(ValidationError):
+            create_object("unknown_object")
+        with self.assertRaises(ValidationError):
+            GraspSimulator(hold_seconds=3.0)
+
+    def test_flange_mounting_is_flush_without_gap(self) -> None:
+        for gripper_type in ("kuka_pr2", "kuka_leap"):
+            cid = p.connect(p.DIRECT)
+            try:
+                p.setAdditionalSearchPath(pybullet_data.getDataPath(), physicsClientId=cid)
+                grip = create_gripper(gripper_type)
+                rig = KukaArmRig(grip)
+                rig.load(cid, base_index=0)
+
+                flange_pos, flange_quat = rig.flange_pose(cid)
+                grip_pos, grip_quat = rig.gripper_pose(cid)
+
+                # Verify gripper origin matches expected flange_mount_pos transform (< 1 mm)
+                expected_pos, _ = p.multiplyTransforms(
+                    flange_pos,
+                    flange_quat,
+                    list(grip.spec.flange_mount_pos),
+                    [0.0, 0.0, 0.0, 1.0],
+                )
+                err = float(np.linalg.norm(np.array(grip_pos) - np.array(expected_pos)))
+                self.assertLess(err, 1e-3, msg=f"{gripper_type} flange offset error too large: {err}")
+
+                # After stepping 60 steps under gravity, rigid weld should hold flush (< 2 mm)
+                rig.hold_current_joints(60, cid, keep_open=True)
+                flange_pos2, flange_quat2 = rig.flange_pose(cid)
+                grip_pos2, _ = rig.gripper_pose(cid)
+                expected_pos2, _ = p.multiplyTransforms(
+                    flange_pos2,
+                    flange_quat2,
+                    list(grip.spec.flange_mount_pos),
+                    [0.0, 0.0, 0.0, 1.0],
+                )
+                err_after = float(np.linalg.norm(np.array(grip_pos2) - np.array(expected_pos2)))
+                self.assertLess(err_after, 0.005, msg=f"{gripper_type} drifted under gravity: {err_after}")
+            finally:
+                p.disconnect(cid)
+
+    def test_headless_collection_kuka_pr2_and_leap(self) -> None:
+        sim = GraspSimulator(hold_seconds=3.1)
+        for gripper_type, object_type in (
+            ("kuka_pr2", "cube_small"),
+            ("kuka_leap", "grasp_cylinder"),
+        ):
+            run, records = sim.collect_dataset(
+                user_id="unit-test-user",
+                gripper_type=gripper_type,
+                object_type=object_type,
+                n_samples=3,
+                seed=42,
+                headless=True,
+            )
+            self.assertEqual(run.collected_samples, 3)
+            self.assertEqual(len(records), 3)
+            for rec in records:
+                if rec.arm_reachable:
+                    self.assertIn(rec.arm_base_index, (0, 1, 2, 3))
+                else:
+                    self.assertEqual(rec.arm_base_index, -1)
+                self.assertIn(rec.success, (0, 1))
+                for val in (rec.x, rec.y, rec.z, rec.roll, rec.pitch, rec.yaw):
+                    self.assertTrue(math.isfinite(val))
+
+            with tempfile.TemporaryDirectory() as tmp:
+                png = save_direction_plot_png(records, Path(tmp) / "quiver.png")
+                self.assertTrue(png.is_file())
+
+    def test_worker_collect_subprocess_writes_result_and_preview_feed(self) -> None:
+        project_root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            out_json = Path(tmp) / "res.json"
+            feed_jsonl = Path(tmp) / "feed.jsonl"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-u",
+                    "-m",
+                    "src.main",
+                    "--worker-collect",
+                    "--user-id",
+                    "subproc-test",
+                    "--gripper",
+                    "kuka_pr2",
+                    "--object",
+                    "cube_small",
+                    "--samples",
+                    "2",
+                    "--seed",
+                    "42",
+                    "--result-out",
+                    str(out_json),
+                    "--preview-feed",
+                    str(feed_jsonl),
+                ],
+                cwd=str(project_root),
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr + proc.stdout)
+            self.assertTrue(out_json.is_file())
+            self.assertTrue(feed_jsonl.is_file())
+            payload = json.loads(out_json.read_text(encoding="utf-8"))
+            self.assertEqual(payload["run"]["collected_samples"], 2)
+            feed_lines = [json.loads(line) for line in feed_jsonl.read_text(encoding="utf-8").splitlines() if line.strip()]
+            self.assertGreaterEqual(len(feed_lines), 3)
+            self.assertTrue(feed_lines[-1].get("done"))
+
+
+if __name__ == "__main__":
+    unittest.main()

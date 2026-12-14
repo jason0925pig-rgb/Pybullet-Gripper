@@ -1,0 +1,115 @@
+"""Headless PyQt6 UI tests verifying Login, Simulation dropdown constraints, and RBAC."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import tempfile
+import time
+import unittest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PyQt6.QtWidgets import QApplication
+
+from src.controller.app_controller import AppController
+from src.model.entities import AuthSession, GraspRecord, SimulationRun, UserProfile, new_uuid
+from src.utils.config import AppConfig
+from src.view.login_view import LoginWindow
+from src.view.main_window import MainWindow
+
+
+class QtViewsTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def _make_controller(self, tmp_dir: str) -> AppController:
+        cfg = AppConfig(
+            project_root=Path(tmp_dir),
+            db_path=Path(tmp_dir) / "ui.db",
+            supabase_url="",
+            supabase_key="",
+            admin_email="jason0925pig@gmail.com",
+            recovery_user="",
+            recovery_password="",
+        )
+        return AppController(config=cfg)
+
+    def test_login_and_rbac_views(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ctrl = self._make_controller(tmp)
+            login_win = LoginWindow(ctrl)
+            self.assertEqual(login_win.tabs.count(), 2)
+
+            # Standard user hides Admin Console and restricts grippers to KUKA arm combos
+            ctrl.session = AuthSession(
+                user=UserProfile(id="u1", email="user@ucl.ac.uk", display_name="User", role="user"),
+                offline=True,
+            )
+            user_win = MainWindow(ctrl, login_window=login_win)
+            self.assertNotIn("admin", user_win.pages)
+            gripper_ids = [
+                user_win.sim_gripper_combo.itemData(i)
+                for i in range(user_win.sim_gripper_combo.count())
+            ]
+            self.assertEqual(set(gripper_ids), {"kuka_pr2", "kuka_leap"})
+            object_ids = [
+                user_win.sim_object_combo.itemData(i)
+                for i in range(user_win.sim_object_combo.count())
+            ]
+            self.assertEqual(set(object_ids), {"cube_small", "grasp_cylinder"})
+            user_win.close()
+
+            # Admin user sees Admin Console
+            ctrl.session = AuthSession(
+                user=UserProfile(
+                    id="a1", email="jason0925pig@gmail.com", display_name="Jason", role="admin"
+                ),
+                offline=True,
+            )
+            admin_win = MainWindow(ctrl, login_window=login_win)
+            self.assertIn("admin", admin_win.pages)
+            admin_win.close()
+            login_win.close()
+
+    def test_dataset_tab_switch_is_fast_with_500_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ctrl = self._make_controller(tmp)
+            u = UserProfile(id="u_fast", email="fast@ucl.ac.uk", display_name="Fast", role="user")
+            ctrl.local_db.upsert_user(u)
+            ctrl.session = AuthSession(user=u, offline=True)
+            run = SimulationRun(new_uuid(), u.id, "kuka_pr2", "cube_small", 500, 500, 250, 10, 42, True)
+            recs = [
+                GraspRecord(
+                    new_uuid(),
+                    run.id,
+                    u.id,
+                    "kuka_pr2",
+                    "cube_small",
+                    i % 4,
+                    0.01,
+                    0.02,
+                    0.31,
+                    0.1,
+                    0.2,
+                    0.3,
+                    i % 2,
+                    failure_reason="" if i % 2 else "insufficient_lift",
+                )
+                for i in range(500)
+            ]
+            ctrl.local_db.upsert_run(run)
+            ctrl.local_db.upsert_grasp_records(recs)
+
+            win = MainWindow(ctrl)
+            t0 = time.perf_counter()
+            win.show_page("dataset")
+            elapsed = time.perf_counter() - t0
+            self.assertEqual(win.ds_table.rowCount(), 500)
+            self.assertLess(elapsed, 0.5, msg=f"Dataset page switch took too long: {elapsed:.3f}s")
+            win.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

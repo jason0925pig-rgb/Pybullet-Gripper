@@ -1,0 +1,19 @@
+# Environment & secrets (never commit real .env)
+.env
+.env.*
+!.env.example
+
+# Local SQLite database & simulation outputs
+data/
+*.db
+*.db-journal
+*.db-wal
+output/
+
+# Python caches & IDE
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.vscode/
+.DS_Store
