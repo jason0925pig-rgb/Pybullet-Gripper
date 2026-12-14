@@ -223,6 +223,21 @@ class StorageAndMVCTests(unittest.TestCase):
             self.assertTrue(cfg.is_admin_email(email))
         self.assertFalse(cfg.is_admin_email("ordinary.student@ucl.ac.uk"))
 
+    def test_load_config_defaults_and_env_override(self) -> None:
+        from src.utils.config import load_config
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = load_config(project_root=root)
+            self.assertTrue(cfg.supabase_enabled)
+            self.assertIn(".supabase.co", cfg.supabase_url)
+            self.assertTrue(cfg.supabase_key.startswith("sb_publishable_"))
+
+            # Setting empty values in .env cleanly disables cloud sync for offline override
+            (root / ".env").write_text("SUPABASE_URL=\nSUPABASE_KEY=\n", encoding="utf-8")
+            offline_cfg = load_config(project_root=root)
+            self.assertFalse(offline_cfg.supabase_enabled)
+
 
 if __name__ == "__main__":
     unittest.main()

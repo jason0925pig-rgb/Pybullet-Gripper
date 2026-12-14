@@ -31,6 +31,11 @@ def _parse_env_file(env_path: Path) -> dict[str, str]:
     return values
 
 
+# Client-safe public Supabase project endpoint and Publishable Key (no service_role secret).
+# Server-side authorization and cross-user isolation are enforced via Supabase Auth + RLS policies.
+DEFAULT_SUPABASE_URL = "https://ikdnzwunemfijivwkzsa.supabase.co"
+DEFAULT_SUPABASE_PUBLISHABLE_KEY = "sb_publishable_VoP1cTQtuz1iuts9CmLWmA_nyNxcqcD"
+
 DEFAULT_ADMIN_EMAILS = (
     "jason0925pig@gmail.com",
     "yudong.zhao.25@ucl.ac.uk",
@@ -88,8 +93,8 @@ def load_config(project_root: Path | None = None, db_path_override: Path | None 
     return AppConfig(
         project_root=root,
         db_path=db_path,
-        supabase_url=get("SUPABASE_URL"),
-        supabase_key=get("SUPABASE_KEY"),
+        supabase_url=get("SUPABASE_URL", DEFAULT_SUPABASE_URL),
+        supabase_key=get("SUPABASE_KEY", DEFAULT_SUPABASE_PUBLISHABLE_KEY),
         admin_email=get("ADMIN_EMAIL", "jason0925pig@gmail.com").lower(),
         recovery_user=get("GRASPLAB_RECOVERY_USER", ""),
         recovery_password=get("GRASPLAB_RECOVERY_PASSWORD", ""),

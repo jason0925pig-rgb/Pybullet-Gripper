@@ -51,8 +51,8 @@ Project/
    pip install -r requirements.txt
    ```
 
-2. Configure Supabase credentials (optional if running offline SQLite only):
-   Copy `.env.example` to `.env` and fill in your `SUPABASE_URL` and publishable/anon `SUPABASE_KEY`. Never commit `.env`.
+2. Optional cloud override:
+   No `.env` file is required to run or register accounts — GraspLab defaults to the team's shared Supabase endpoint and client Publishable Key (protected server-side by Row Level Security and JWT authentication). You may optionally copy `.env.example` to `.env` to override credentials or set `SUPABASE_URL=` / `SUPABASE_KEY=` empty for offline-only SQLite mode. Never commit `.env`.
 
 ## Running the Application
 
