@@ -59,6 +59,10 @@ class QtViewsTests(unittest.TestCase):
                 for i in range(user_win.sim_object_combo.count())
             ]
             self.assertEqual(set(object_ids), {"cube_small", "grasp_cylinder"})
+            self.assertEqual(user_win.ml_tabs.count(), 2)
+            user_win.show_page("ml")
+            user_win.show_page("reports")
+            user_win.show_page("faq")
             user_win.close()
 
             # Admin user sees Admin Console
