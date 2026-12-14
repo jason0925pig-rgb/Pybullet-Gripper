@@ -6,7 +6,7 @@ The two project pairs are PR2/cube and WSG-50/cylinder. LEAP results provide
 a historical comparison. GUI integration of the user
 training and prediction workflow remains separate from these experiments.
 
-## Integrated GUI model benchmark
+## Current six-model benchmark
 
 [Full metrics](../output/integration_v1/comparison.csv) include precision, recall,
 F1 and confusion counts. Each pair used 120 successes and 120 failures,
@@ -68,7 +68,7 @@ pose-group check found no pairs within 1 mm and 1 degree in the cohort.
 [Balanced development data](../output/dev_pr2_cube_v1_balanced240/development.csv) ·
 [Frozen split](../output/baseline_pr2_cube_v1_seed42/split_provenance.csv)
 
-## Stage 3 · Development experiments
+### Stage 3 · Development experiments
 
 | Configuration | Training-only repeated CV (5 x 5) | Existing outer validation |
 | --- | ---: | ---: |
@@ -90,7 +90,7 @@ validation set are development evidence.
 [Saved pipeline settings](../output/sincos_forest_pr2_cube_v1_seed42/frozen_protocol.json) ·
 [Pipeline outer predictions](../output/sincos_forest_validation_pr2_cube_v1/validation_predictions.csv)
 
-## Stage 4 · Independent simulation
+### Stage 4 · Independent simulation
 
 The initial logistic regression run (seed 9001) scored 8/10. The later paired
 test (seed 9002) used 30 valid grasps from the same sampling strategy. Three

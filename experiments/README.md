@@ -1,7 +1,7 @@
 # Offline experiments
 
 Run commands from the repository root with the project environment active.
-Use a fresh output directory each time. The GUI imports `ml_api` directly.
+Use a fresh output directory each time. The GUI prototype is separate from these experiments.
 
 | Study | Entry point or command |
 | --- | --- |
@@ -43,7 +43,7 @@ python -m experiments.evaluate_pr2_sampling --output output/pr2_sampling_recheck
 ```
 
 The confirmation table is `confirmation_seed10433.csv` in the comparison
-directory. The original `version1_gripper` remains available for archived runs.
+directory. The extensionless `version1_gripper` also supplies the current PR2 base class.
 
 ## First-round ML workflow (historical)
 
@@ -97,6 +97,46 @@ python -m experiments.run_cylinder_experiment --output output/wsg50_cylinder_v2_
 python -m experiments.evaluate_wsg_robustness --output output/wsg50_robustness_recheck
 ```
 
-For newly trained models use the [GUI API](../README.md#ml-api-for-the-gui).
-For historical LEAP experiments use `python -m experiments.run_cylinder_experiment --leap`
-with a fresh `--output` directory. See the [collection guide](../ML_DATA_COLLECTION.md).
+For newly trained models use the [GUI API](../docs/ML_API.md).
+For historical LEAP experiments use `python -m experiments.run_cylinder_experiment --leap --output output/leap_recheck`. See the [collection guide](../ML_DATA_COLLECTION.md).
+
+## Historical LEAP Hand pilot
+
+`leap_gripper.py` adapts the joint commands, palm-facing orientation, tool-center
+offset, floor clearance checks and lift motion from `model2.py` on main
+(`e22d294`). The URDF and eight STL dependencies in `leap_hand/` come from that
+commit's archive. The approach keeps the original 240 movement steps and adds
+the shared 0.25-second settle before measuring. The collector measures both
+bodies before closing and runs the shared 3.1-second stability test after lifting.
+The audit distinguishes an initial collision from a floor collision at the
+grasp target.
+
+The original LEAP cylinder file was missing. The included `grasp_cylinder.urdf`
+is a pilot substitute with the intended dimensions (0.03 m radius, 0.08 m height).
+Its mass is 0.144 kg, obtained by scaling the Seminar 2 cylinder's mass by the
+volume ratio at constant density. The inertia is for a centered solid cylinder.
+The original `cylinder.urdf` is the separate Seminar 2 asset. The assumed mass limits comparisons with other physical setups.
+
+The pilot writes `grasps.csv`, `attempts.csv` and `config.json`. Keep these trials
+separate from the frozen PR2/cube datasets and models. The historical LEAP model and datasets
+remain available for replay with the original collection settings.
+
+### Pilot review before formal collection
+
+Replaying seed 42 at 0.144 kg reproduced all 20 original labels and measured
+poses. Rendered checkpoints showed a steady lift on attempt 1 and the
+cylinder left near the ground on attempt 35. Attempt 11 stayed elevated,
+but exceeded the relative rotation limit after 2.58 seconds of holding.
+The audit records this limit violation as `excessive_slip`.
+
+On the same 20 accepted candidates, halving or doubling the mass and
+scaling inertia proportionally changed individual labels:
+
+| Cylinder mass | Successful grasps | Labels changed from the 0.144 kg run |
+| --- | ---: | ---: |
+| 0.072 kg | 10/20 | 10/20 |
+| 0.144 kg | 14/20 | 0/20 |
+| 0.288 kg | 11/20 | 7/20 |
+
+These are sensitivity checks, with no change to the asset used by the
+collector. They describe the LEAP pilot only.

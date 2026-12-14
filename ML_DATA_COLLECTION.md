@@ -1,5 +1,20 @@
 # Grasp data collection
 
+## Choose a collector
+
+| Pair | Entry point | Required implementation files |
+| --- | --- | --- |
+| PR2 / cube | `pr2_gripper.PR2Hand` | `version1_gripper` (no extension) |
+| WSG-50 / cylinder | `wsg_gripper_v2.WSGHand` | `wsg_gripper.py`, `leap_gripper.py`, `version1_gripper`, `grasp_cylinder.urdf` |
+
+The ML collectors load the extensionless `version1_gripper` by path.
+Keep it separate from `version1_gripper.py`. That Python file and
+`version2_gripper.py` are standalone PR2 implementations. `model2.py`
+contains a separate LEAP implementation. None of these three scripts
+is an entry point for the current ML batches.
+
+For the next step, see the [ML API handoff](docs/ML_API.md#simulation-handoff).
+
 ## PR2 and cube
 
 Use `pr2_gripper.py` for new runs. Its independent `endpoint_m` value defaults
@@ -11,7 +26,7 @@ commands, inward approach and vertical lift. It does not change `main.py` or the
 GUI mock data generator. Run it with a Python environment containing NumPy,
 pandas and PyBullet; pandas is already required by the coursework.
 
-## Run
+### Run
 
 From this repository:
 
@@ -19,19 +34,19 @@ From this repository:
 python pr2_gripper.py --direct --samples 20 --seed 42 --output output/pr2_cube_demo_recheck
 ```
 
-Omit `--direct` to inspect motions in the GUI. A GUI run deliberately sleeps
+Omit `--direct` to inspect motions in the PyBullet viewer. A viewer run deliberately sleeps
 between steps; DIRECT runs use the same physics timestep without that sleep.
 `--max-attempts` bounds all generated candidates, including rejected/error attempts
 (default: 20 times the requested number of valid trials). An incomplete collection
 prints a warning and still saves its valid records. Use a different output directory
 for each run: files in a reused directory are overwritten, not appended.
 
-## Execution and feature measurement
+### Execution and feature measurement
 
 1. Reset the cube and gripper poses, velocities and finger states; command fingers open.
 2. Reject initial candidates too close to the cube or touching the floor.
 3. Step for one simulated second to prepare the scene.
-4. Approach the original fixed final radius, then settle for 0.25 simulated seconds.
+4. Approach the configured endpoint (0.32 m by default), then settle for 0.25 simulated seconds.
 5. Read both actual base poses **before finger closure**, at the same simulation step.
 6. Compute `inverse(object_pose) * gripper_pose`; convert its orientation to Euler angles.
 7. Close for 1.5 seconds, lift over 480 steps, and evaluate the post-lift hold.
@@ -112,47 +127,11 @@ Attempts marked `rejected_opening_error` are excluded from training and testing.
 The same protocol applies during independent evaluation. Version 1 uses the
 original `wsg_gripper.py` and remains available for historical tests.
 Keep `leap_gripper.py` available for shared sampling and collision checks.
-Use `python -m experiments.run_cylinder_experiment` for collection through independent testing.
+The cylinder mass is an estimate based on constant density. See the
+[historical pilot](experiments/README.md#historical-leap-hand-pilot) for its origin.
 
-## LEAP Hand pilot
+To run the standalone cylinder study through independent testing, use a fresh directory.
 
-`leap_gripper.py` adapts the joint commands, palm-facing orientation, tool-center
-offset, floor clearance checks and lift motion from `model2.py` on main
-(`e22d294`). The URDF and eight STL dependencies in `leap_hand/` come from that
-commit's archive. The approach keeps the original 240 movement steps and adds
-the shared 0.25-second settle before measuring. The collector measures both
-bodies before closing and runs the shared 3.1-second stability test after lifting.
-The audit distinguishes an initial collision from a floor collision at the
-grasp target.
-
-The original LEAP cylinder file was missing. The included `grasp_cylinder.urdf`
-is a pilot substitute with the intended dimensions (0.03 m radius, 0.08 m height).
-Its mass is 0.144 kg, obtained by scaling the Seminar 2 cylinder's mass by the
-volume ratio at constant density. The inertia is for a centered solid cylinder.
-The original `cylinder.urdf` is the separate Seminar 2 asset. Confirm the pilot
-physics and check representative grasps visually before formal collection.
-
-The pilot writes `grasps.csv`, `attempts.csv` and `config.json`. Keep these trials
-separate from the frozen PR2/cube datasets and models. The historical LEAP model and datasets
-remain available for replay with the original collection settings.
-
-### Pilot review before formal collection
-
-Replaying seed 42 at 0.144 kg reproduced all 20 original labels and measured
-poses. Rendered checkpoints showed a steady lift on attempt 1 and the
-cylinder left near the ground on attempt 35. Attempt 11 stayed elevated,
-but exceeded the relative rotation limit after 2.58 seconds of holding.
-The audit records this limit violation as `excessive_slip`.
-
-On the same 20 accepted candidates, halving or doubling the mass and
-scaling inertia proportionally changed individual labels:
-
-| Cylinder mass | Successful grasps | Labels changed from the 0.144 kg run |
-| --- | ---: | ---: |
-| 0.072 kg | 10/20 | 10/20 |
-| 0.144 kg | 14/20 | 0/20 |
-| 0.288 kg | 11/20 | 7/20 |
-
-These are sensitivity checks, with no change to the asset used by the
-collector. Confirm the intended cylinder asset and physical parameters with
-the simulation team before generating the formal training batch.
+```bash
+python -m experiments.run_cylinder_experiment --output output/wsg50_cylinder_v2_recheck
+```
