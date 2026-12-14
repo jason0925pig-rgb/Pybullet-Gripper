@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import re
 from typing import Any
 
 import pandas as pd
@@ -21,6 +22,112 @@ from src.model.entities import (
 from src.model.supabase_client import SupabaseClient
 from src.utils.config import AppConfig
 from src.utils.exceptions import PermissionDeniedError, StorageError
+
+
+_SECRET_KEYS = frozenset(
+    {
+        "password",
+        "passwd",
+        "secret",
+        "token",
+        "access_token",
+        "refresh_token",
+        "api_key",
+        "apikey",
+        "supabase_key",
+        "authorization",
+    }
+)
+_REDACT_PATTERNS = (
+    re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._\-]+"),
+    re.compile(r"(?i)(password|passwd|secret|apikey|api_key|access_token|refresh_token|token)\s*[:=]\s*\S+"),
+    re.compile(r"\beyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]*\b"),
+    re.compile(r"\bsb_(?:secret|publishable)_[A-Za-z0-9_\-]+\b"),
+)
+
+
+def sanitize_log_text(raw: object, max_len: int = 400) -> str:
+    """Normalize arbitrary error/status text and strip accidental credential fragments."""
+    text = " ".join(str(raw).split())
+    for pattern in _REDACT_PATTERNS:
+        if pattern.groups:
+            text = pattern.sub(r"\1[REDACTED]", text)
+        else:
+            text = pattern.sub("[REDACTED]", text)
+    if len(text) > max_len:
+        return text[: max_len - 3] + "..."
+    return text
+
+
+def sanitize_log_details(details: dict[str, Any] | None) -> dict[str, Any]:
+    """Return a JSON-safe shallow copy of log details with secret keys omitted."""
+    if not details:
+        return {}
+    cleaned: dict[str, Any] = {}
+    for key, value in details.items():
+        if str(key).strip().lower() in _SECRET_KEYS:
+            continue
+        if isinstance(value, str):
+            cleaned[key] = sanitize_log_text(value)
+        else:
+            cleaned[key] = value
+    return cleaned
+
+
+def infer_log_metadata(action: str, details: dict[str, Any] | None = None) -> tuple[str, str]:
+    """Return canonical (level, module) for both structured and legacy activity_logs rows."""
+    info = details or {}
+    raw_level = str(info.get("level") or "").strip().upper()
+    action_lower = str(action or "").lower()
+    if raw_level in {"INFO", "WARNING", "ERROR"}:
+        level = raw_level
+    elif "error" in action_lower or "fail" in action_lower:
+        level = "ERROR"
+    elif "warn" in action_lower:
+        level = "WARNING"
+    else:
+        level = "INFO"
+
+    raw_module = str(info.get("module") or "").strip()
+    if raw_module:
+        module = raw_module
+    elif action_lower.startswith(("auth_", "user_", "admin_")):
+        module = "Auth"
+    elif action_lower.startswith("simulation_"):
+        module = "Simulation"
+    elif action_lower.startswith("ml_"):
+        module = "ML"
+    elif action_lower.startswith("sync_"):
+        module = "Sync"
+    elif action_lower.startswith("replay_"):
+        module = "Replay"
+    elif action_lower.startswith(("export_", "dataset_")):
+        module = "Dataset"
+    else:
+        module = "System"
+    return level, module
+
+
+def format_log_summary(details: dict[str, Any] | None) -> str:
+    """Format log details into concise single-line text without internal metadata noise."""
+    if not details:
+        return "-"
+    extras = {
+        k: v
+        for k, v in details.items()
+        if k not in {"level", "module", "error_type", "message"}
+    }
+    err_type = details.get("error_type")
+    msg = details.get("message")
+    parts: list[str] = []
+    if err_type and msg:
+        parts.append(f"{err_type}: {msg}")
+    elif msg:
+        parts.append(str(msg))
+    if extras:
+        extra_str = ", ".join(f"{k}={v}" for k, v in extras.items())
+        parts.append(extra_str)
+    return " | ".join(parts) if parts else "-"
 
 
 @dataclass
@@ -84,6 +191,8 @@ class SyncRepository:
             user_email=session.user.email,
             action="simulation_completed",
             details={
+                "level": "INFO",
+                "module": "Simulation",
                 "run_id": run.id,
                 "gripper_type": run.gripper_type,
                 "object_type": run.object_type,
@@ -118,12 +227,8 @@ class SyncRepository:
         self.local_db.upsert_user(session.user)
         self.local_db.upsert_ml_model(model, synced=0)
 
-        log = ActivityLog(
-            id=new_uuid(),
-            user_id=session.user.id,
-            user_email=session.user.email,
-            action=log_action,
-            details=log_details
+        resolved_details = sanitize_log_details(
+            log_details
             or {
                 "model_id": model.id,
                 "model_name": model.model_name,
@@ -131,7 +236,17 @@ class SyncRepository:
                 "pairing": f"{model.gripper_type}/{model.object_type}",
                 "train_samples": model.train_samples,
                 "validation_accuracy": model.validation_accuracy,
-            },
+            }
+        )
+        resolved_details.setdefault("level", "INFO")
+        resolved_details.setdefault("module", "ML")
+
+        log = ActivityLog(
+            id=new_uuid(),
+            user_id=session.user.id,
+            user_email=session.user.email,
+            action=log_action,
+            details=resolved_details,
         )
         self.local_db.insert_activity_log(log, synced=0)
 
@@ -158,24 +273,91 @@ class SyncRepository:
                 ],
             )
             self.local_db.mark_synced("ml_models", [model.id])
-            self.supabase.upsert(
-                "activity_logs",
-                session.access_token,
-                [
-                    {
-                        "id": log.id,
-                        "user_id": log.user_id,
-                        "user_email": log.user_email,
-                        "action": log.action,
-                        "details": log.details,
-                        "created_at": log.created_at,
-                    }
-                ],
-            )
-            self.local_db.mark_synced("activity_logs", [log.id])
+            self._push_activity_log(session.access_token, log)
             return "Model saved locally to SQLite and synced to Supabase."
         except StorageError as exc:
             return f"Model saved locally to SQLite (Supabase sync pending: {exc})."
+
+    def _push_activity_log(self, access_token: str, log: ActivityLog) -> None:
+        """Upsert a single activity/system log entry to Supabase and mark it synced locally."""
+        assert self.supabase is not None
+        self.supabase.upsert(
+            "activity_logs",
+            access_token,
+            [
+                {
+                    "id": log.id,
+                    "user_id": log.user_id,
+                    "user_email": log.user_email,
+                    "action": log.action,
+                    "details": log.details,
+                    "created_at": log.created_at,
+                }
+            ],
+        )
+        self.local_db.mark_synced("activity_logs", [log.id])
+
+    def record_log_event(
+        self,
+        session: AuthSession | None,
+        *,
+        action: str,
+        module: str,
+        level: str = "INFO",
+        user_email: str = "anonymous",
+        details: dict[str, Any] | None = None,
+    ) -> ActivityLog:
+        """Persist a structured INFO/WARNING/ERROR event locally and best-effort sync to cloud."""
+        normalized_level = level.strip().upper() or "INFO"
+        payload_details = sanitize_log_details(details)
+        payload_details["level"] = normalized_level
+        payload_details["module"] = module.strip() or "System"
+
+        uid = session.user.id if session is not None else None
+        email = session.user.email if session is not None else (sanitize_log_text(user_email, max_len=120) or "anonymous")
+        if session is not None:
+            self.local_db.upsert_user(session.user)
+
+        log = ActivityLog(
+            id=new_uuid(),
+            user_id=uid,
+            user_email=email,
+            action=action,
+            details=payload_details,
+        )
+        # Pre-login events have user_id=None and cannot be pushed under Supabase RLS (auth.uid() = user_id).
+        local_synced = 1 if uid is None else 0
+        self.local_db.insert_activity_log(log, synced=local_synced)
+
+        if session is not None and self.supabase is not None and not session.offline and session.access_token:
+            try:
+                self._push_activity_log(session.access_token, log)
+            except StorageError:
+                pass
+        return log
+
+    def log_error(
+        self,
+        session: AuthSession | None,
+        *,
+        module: str,
+        action: str,
+        error: Exception | str,
+        user_email: str = "anonymous",
+        extra: dict[str, Any] | None = None,
+    ) -> ActivityLog:
+        """Persist a sanitized error record into activity_logs for system diagnostics."""
+        details = sanitize_log_details(extra)
+        details["error_type"] = type(error).__name__ if isinstance(error, Exception) else "RuntimeError"
+        details["message"] = sanitize_log_text(error)
+        return self.record_log_event(
+            session,
+            action=action,
+            module=module,
+            level="ERROR",
+            user_email=user_email,
+            details=details,
+        )
 
     def _push_run_bundle(
         self,
@@ -218,21 +400,7 @@ class SyncRepository:
             self.local_db.mark_synced("grasp_records", [rec.id for rec in batch])
 
         if log is not None:
-            self.supabase.upsert(
-                "activity_logs",
-                access_token,
-                [
-                    {
-                        "id": log.id,
-                        "user_id": log.user_id,
-                        "user_email": log.user_email,
-                        "action": log.action,
-                        "details": log.details,
-                        "created_at": log.created_at,
-                    }
-                ],
-            )
-            self.local_db.mark_synced("activity_logs", [log.id])
+            self._push_activity_log(access_token, log)
 
     def sync_with_cloud(self, session: AuthSession) -> SyncResult:
         """Push pending local SQLite records and pull remote Supabase records."""
@@ -472,6 +640,22 @@ class SyncRepository:
     def get_activity_logs(self, session: AuthSession, scope: str = "mine", limit: int = 200) -> list[ActivityLog]:
         target_uid = self._resolve_scope_user_id(session, scope)
         return self.local_db.list_activity_logs(user_id=target_uid, limit=limit)
+
+    def get_system_logs(
+        self,
+        session: AuthSession,
+        scope: str = "mine",
+        level_filter: str | None = None,
+        limit: int = 200,
+    ) -> list[ActivityLog]:
+        """Return activity/error logs optionally filtered by severity level (INFO/WARNING/ERROR)."""
+        target_uid = self._resolve_scope_user_id(session, scope)
+        normalized_filter = level_filter.strip().upper() if level_filter else None
+        fetch_limit = max(limit * 4, 500) if normalized_filter else limit
+        logs = self.local_db.list_activity_logs(user_id=target_uid, limit=fetch_limit)
+        if normalized_filter:
+            logs = [log for log in logs if infer_log_metadata(log.action, log.details)[0] == normalized_filter]
+        return logs[:limit]
 
     def get_ml_models(self, session: AuthSession, scope: str = "mine") -> list[MLModelRecord]:
         target_uid = self._resolve_scope_user_id(session, scope)

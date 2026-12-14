@@ -8,6 +8,7 @@ import re
 from src.model.database import LocalDatabase
 from src.model.entities import ActivityLog, AuthSession, UserProfile, new_uuid, utc_now_iso
 from src.model.supabase_client import SupabaseClient
+from src.model.sync_repository import sanitize_log_details, sanitize_log_text
 from src.utils.config import AppConfig
 from src.utils.exceptions import AuthenticationError, PermissionDeniedError, StorageError
 
@@ -77,12 +78,15 @@ class AuthService:
         )
 
     def _record_auth_log(self, session: AuthSession, action: str, details: dict | None = None) -> None:
+        payload_details = sanitize_log_details(details)
+        payload_details.setdefault("level", "INFO")
+        payload_details.setdefault("module", "Auth")
         log = ActivityLog(
             id=new_uuid(),
             user_id=session.user.id,
             user_email=session.user.email,
             action=action,
-            details=details or {},
+            details=payload_details,
         )
         synced = 0
         if self.supabase is not None and session.access_token and not session.offline:
@@ -106,86 +110,117 @@ class AuthService:
                 synced = 0
         self.local_db.insert_activity_log(log, synced=synced)
 
+    def _record_auth_failure(self, email: str, stage: str, exc: Exception) -> None:
+        """Persist a local sanitized auth_failed audit record without storing any secret."""
+        safe_email = sanitize_log_text(email.strip().lower(), max_len=120) or "anonymous"
+        log = ActivityLog(
+            id=new_uuid(),
+            user_id=None,
+            user_email=safe_email,
+            action="auth_failed",
+            details={
+                "level": "ERROR",
+                "module": "Auth",
+                "stage": stage,
+                "error_type": type(exc).__name__,
+                "message": sanitize_log_text(exc),
+            },
+        )
+        try:
+            self.local_db.insert_activity_log(log, synced=1)
+        except Exception:
+            pass
+
     def register(self, email: str, password: str, display_name: str = "") -> AuthSession:
         """Register a new user via Supabase Auth and cache credentials locally."""
-        cleaned_email, cleaned_password = self._validate_credentials(email, password)
-        if self.supabase is None:
-            raise AuthenticationError(
-                "Supabase is not configured. Please check .env before registering new accounts."
+        try:
+            cleaned_email, cleaned_password = self._validate_credentials(email, password)
+            if self.supabase is None:
+                raise AuthenticationError(
+                    "Supabase is not configured. Please check .env before registering new accounts."
+                )
+
+            clean_name = display_name.strip() or cleaned_email.split("@")[0]
+            payload = self.supabase.sign_up(cleaned_email, cleaned_password, display_name=clean_name)
+
+            user_data = payload.get("user") or {}
+            user_id = str(user_data.get("id") or "")
+            access_token = str(payload.get("access_token") or "")
+            refresh_token = str(payload.get("refresh_token") or "")
+
+            if not user_id:
+                raise AuthenticationError("Registration did not return a valid user ID.")
+            if not access_token:
+                raise AuthenticationError(
+                    "Account created, please confirm your email before signing in."
+                )
+
+            profile = self._fetch_or_build_profile(user_id, cleaned_email, access_token, clean_name)
+            self.local_db.upsert_user(profile, password=cleaned_password)
+
+            session = AuthSession(
+                user=profile,
+                access_token=access_token,
+                refresh_token=refresh_token,
+                offline=False,
             )
-
-        clean_name = display_name.strip() or cleaned_email.split("@")[0]
-        payload = self.supabase.sign_up(cleaned_email, cleaned_password, display_name=clean_name)
-
-        user_data = payload.get("user") or {}
-        user_id = str(user_data.get("id") or "")
-        access_token = str(payload.get("access_token") or "")
-        refresh_token = str(payload.get("refresh_token") or "")
-
-        if not user_id:
-            raise AuthenticationError("Registration did not return a valid user ID.")
-        if not access_token:
-            raise AuthenticationError(
-                "Account created, please confirm your email before signing in."
-            )
-
-        profile = self._fetch_or_build_profile(user_id, cleaned_email, access_token, clean_name)
-        self.local_db.upsert_user(profile, password=cleaned_password)
-
-        session = AuthSession(
-            user=profile,
-            access_token=access_token,
-            refresh_token=refresh_token,
-            offline=False,
-        )
-        self._record_auth_log(session, "user_registered", {"display_name": profile.display_name})
-        return session
+            self._record_auth_log(session, "user_registered", {"display_name": profile.display_name})
+            return session
+        except (AuthenticationError, PermissionDeniedError, StorageError) as exc:
+            self._record_auth_failure(email, "register", exc)
+            raise
 
     def login(self, email: str, password: str) -> AuthSession:
         """Authenticate using Supabase Auth, falling back to cached SQLite if offline."""
-        cleaned_email, cleaned_password = self._validate_credentials(email, password)
+        try:
+            cleaned_email, cleaned_password = self._validate_credentials(email, password)
 
-        if self.supabase is not None:
-            try:
-                payload = self.supabase.sign_in_with_password(cleaned_email, cleaned_password)
-                user_data = payload.get("user") or {}
-                user_id = str(user_data.get("id") or "")
-                access_token = str(payload.get("access_token") or "")
-                refresh_token = str(payload.get("refresh_token") or "")
-                meta = user_data.get("user_metadata") or {}
-                fallback_name = str(meta.get("display_name") or cleaned_email.split("@")[0])
-                profile = self._fetch_or_build_profile(
-                    user_id, cleaned_email, access_token, fallback_name=fallback_name
-                )
-                self.local_db.upsert_user(profile, password=cleaned_password)
-                session = AuthSession(
-                    user=profile,
-                    access_token=access_token,
-                    refresh_token=refresh_token,
-                    offline=False,
-                )
-                self._record_auth_log(session, "user_login", {"mode": "supabase"})
-                return session
-            except AuthenticationError as exc:
-                msg = str(exc)
-                if "Network error contacting Supabase Auth" not in msg:
-                    raise
+            if self.supabase is not None:
+                try:
+                    payload = self.supabase.sign_in_with_password(cleaned_email, cleaned_password)
+                    user_data = payload.get("user") or {}
+                    user_id = str(user_data.get("id") or "")
+                    access_token = str(payload.get("access_token") or "")
+                    refresh_token = str(payload.get("refresh_token") or "")
+                    meta = user_data.get("user_metadata") or {}
+                    fallback_name = str(meta.get("display_name") or cleaned_email.split("@")[0])
+                    profile = self._fetch_or_build_profile(
+                        user_id, cleaned_email, access_token, fallback_name=fallback_name
+                    )
+                    self.local_db.upsert_user(profile, password=cleaned_password)
+                    session = AuthSession(
+                        user=profile,
+                        access_token=access_token,
+                        refresh_token=refresh_token,
+                        offline=False,
+                    )
+                    self._record_auth_log(session, "user_login", {"mode": "supabase"})
+                    return session
+                except AuthenticationError as exc:
+                    msg = str(exc)
+                    if "Network error contacting Supabase Auth" not in msg:
+                        raise
 
-        # Offline fallback only when Supabase is unreachable or disabled
-        cached = self.local_db.authenticate_offline(cleaned_email, cleaned_password)
-        if cached is None:
-            raise AuthenticationError(
-                "Offline login failed: account not cached locally or invalid credentials."
-            )
-        session = AuthSession(user=cached, offline=True)
-        self._record_auth_log(session, "user_login", {"mode": "offline_cache"})
-        return session
+            # Offline fallback only when Supabase is unreachable or disabled
+            cached = self.local_db.authenticate_offline(cleaned_email, cleaned_password)
+            if cached is None:
+                raise AuthenticationError(
+                    "Offline login failed: account not cached locally or invalid credentials."
+                )
+            session = AuthSession(user=cached, offline=True)
+            self._record_auth_log(session, "user_login", {"mode": "offline_cache"})
+            return session
+        except (AuthenticationError, PermissionDeniedError, StorageError) as exc:
+            self._record_auth_failure(email, "login", exc)
+            raise
 
     def login_recovery(self, admin_identifier: str, password: str) -> AuthSession:
         """Authenticate administrator recovery mode from CLI (--recovery)."""
         ident = admin_identifier.strip()
         if not ident or not password:
-            raise AuthenticationError("Admin identifier and password are required for recovery mode.")
+            exc = AuthenticationError("Admin identifier and password are required for recovery mode.")
+            self._record_auth_failure(ident, "admin_recovery", exc)
+            raise exc
 
         # 1. Explicit .env recovery override (useful if cloud is unreachable or emergency access needed)
         if (
@@ -209,9 +244,11 @@ class AuthService:
         # 2. Normal admin email authentication (online Supabase or offline cache)
         session = self.login(ident, password)
         if not session.user.is_admin:
-            raise PermissionDeniedError(
+            exc = PermissionDeniedError(
                 f"Account '{session.user.email}' does not have administrator privileges."
             )
+            self._record_auth_failure(session.user.email, "admin_recovery", exc)
+            raise exc
         session.recovery_mode = True
         self._record_auth_log(session, "admin_recovery_login", {"method": "account_auth"})
         return session

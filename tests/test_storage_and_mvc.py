@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -10,8 +11,9 @@ import pandas as pd
 
 from src.controller.app_controller import AppController
 from src.model.entities import AuthSession, GraspRecord, SimulationRun, UserProfile, new_uuid
+from src.model.sync_repository import sanitize_log_details, sanitize_log_text
 from src.utils.config import AppConfig
-from src.utils.exceptions import AuthenticationError, PermissionDeniedError, ValidationError
+from src.utils.exceptions import AuthenticationError, PermissionDeniedError, StorageError, ValidationError
 
 
 class FakeSupabaseClient:
@@ -237,6 +239,108 @@ class StorageAndMVCTests(unittest.TestCase):
             (root / ".env").write_text("SUPABASE_URL=\nSUPABASE_KEY=\n", encoding="utf-8")
             offline_cfg = load_config(project_root=root)
             self.assertFalse(offline_cfg.supabase_enabled)
+
+    def test_error_logging_sanitization_and_mvc_filtering(self) -> None:
+        # 1. Secret sanitizer redacts tokens, passwords, and API keys
+        raw_msg = "Auth header Bearer mytoken123 failed password=TopSecret99 sb_secret_abcDEF123"
+        sanitized = sanitize_log_text(raw_msg)
+        self.assertNotIn("mytoken123", sanitized)
+        self.assertNotIn("TopSecret99", sanitized)
+        self.assertNotIn("sb_secret_abcDEF123", sanitized)
+        cleaned_dict = sanitize_log_details({"password": "hidden", "note": "apikey=secret123"})
+        self.assertNotIn("password", cleaned_dict)
+        self.assertNotIn("secret123", str(cleaned_dict["note"]))
+
+        # 2. Failed login logs auth_failed locally without leaking the attempted password
+        with self.assertRaises(AuthenticationError):
+            self.ctrl.login("intruder@ucl.ac.uk", "SuperSecretPassword!")
+
+        # 3. Signed-in user runtime errors across Simulation, ML, Sync, and Replay
+        self.ctrl.register("alice@ucl.ac.uk", "alicepass123", "Alice")
+        with self.assertRaises(ValidationError):
+            self.ctrl.run_simulation("bad_gripper", "cube_small", 5)
+        with self.assertRaises(ValidationError):
+            self.ctrl.train_ml_model("sqlite:kuka_pr2:cube_small", "random_forest")
+
+        def broken_sync(_session):
+            raise StorageError("Supabase PostgREST HTTP 500 Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.abc.def")
+
+        self.ctrl.repository.sync_with_cloud = broken_sync  # type: ignore[method-assign]
+        with self.assertRaises(StorageError):
+            self.ctrl.sync_now()
+
+        self.ctrl.record_system_error(
+            "Replay",
+            "Replay subprocess failed sb_secret_xyz987",
+            action="replay_failed",
+        )
+
+        # Normal user cannot inspect global logs
+        with self.assertRaises(PermissionDeniedError):
+            self.ctrl.get_system_logs(scope="all")
+
+        user_errors = self.ctrl.get_system_logs(scope="mine", level_filter="ERROR")
+        user_actions = {log.action for log in user_errors}
+        self.assertTrue({"simulation_failed", "ml_training_failed", "sync_failed", "replay_failed"} <= user_actions)
+        self.assertNotIn("auth_failed", user_actions)
+        for log in user_errors:
+            level, module, summary = self.ctrl.describe_log(log)
+            self.assertEqual(level, "ERROR")
+            self.assertIn(module, {"Simulation", "ML", "Sync", "Replay"})
+            self.assertNotIn("eyJhbGciOiJIUzI1NiJ9", summary)
+            self.assertNotIn("sb_secret_xyz987", summary)
+
+        # 4. Admin can inspect cross-user and pre-login auth_failed logs on the shared local DB
+        self.ctrl.logout()
+        self.ctrl.register("jason0925pig@gmail.com", "AdminPass123", "Jason")
+        all_errors = self.ctrl.get_system_logs(scope="all", level_filter="ERROR")
+        all_actions = {log.action for log in all_errors}
+        self.assertIn("auth_failed", all_actions)
+        auth_fail_logs = [log for log in all_errors if log.action == "auth_failed"]
+        self.assertEqual(auth_fail_logs[0].user_email, "intruder@ucl.ac.uk")
+        self.assertNotIn("SuperSecretPassword!", str(auth_fail_logs[0].details))
+
+    def test_mainwindow_system_and_error_reports_and_admin_table(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        from src.view.main_window import MainWindow
+
+        app = QApplication.instance() or QApplication([])
+        with self.assertRaises(AuthenticationError):
+            self.ctrl.login("intruder@ucl.ac.uk", "BadPassword123")
+        self.ctrl.register("jason0925pig@gmail.com", "AdminPass123", "Jason")
+        self.ctrl.record_system_error("Simulation", "Simulated worker failure", action="simulation_failed")
+
+        win = MainWindow(self.ctrl)
+        try:
+            items = [win.rep_type_combo.itemText(i) for i in range(win.rep_type_combo.count())]
+            self.assertIn("System Logs", items)
+            self.assertIn("Error Logs Only", items)
+
+            win.rep_type_combo.setCurrentText("System Logs")
+            win._generate_report()
+            sys_txt = win.rep_text.toPlainText()
+            self.assertIn("[ERROR] [Simulation]", sys_txt)
+            self.assertIn("[INFO] [Auth]", sys_txt)
+
+            win.rep_type_combo.setCurrentText("Error Logs Only")
+            win._generate_report()
+            err_txt = win.rep_text.toPlainText()
+            self.assertIn("simulation_failed", err_txt)
+            self.assertIn("auth_failed", err_txt)
+            self.assertNotIn("[INFO]", err_txt)
+
+            win.refresh_admin_console()
+            self.assertEqual(win.admin_logs_table.columnCount(), 6)
+            headers = [
+                win.admin_logs_table.horizontalHeaderItem(i).text()
+                for i in range(win.admin_logs_table.columnCount())
+            ]
+            self.assertEqual(headers, ["Time (UTC)", "Level", "Module", "User Email", "Action", "Details"])
+            self.assertGreaterEqual(win.admin_logs_table.rowCount(), 3)
+        finally:
+            win.close()
+            app.processEvents()
 
 
 if __name__ == "__main__":

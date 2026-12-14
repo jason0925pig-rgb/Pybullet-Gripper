@@ -40,7 +40,7 @@ from PyQt6.QtWidgets import (
 )
 
 from src.controller.app_controller import AppController
-from src.model.entities import GraspRecord, MLModelRecord, SimulationRun
+from src.model.entities import ActivityLog, GraspRecord, MLModelRecord, SimulationRun
 from src.utils.exceptions import GraspLabError
 from src.utils.plotting import plot_grasp_directions_3d, save_direction_plot_png
 from src.view.login_view import APP_STYLESHEET
@@ -254,6 +254,7 @@ class MLTestWorker(QThread):
         self.job_token = job_token
         self._cancelled = False
         self._proc: subprocess.Popen[str] | None = None
+        self._controller_logged = False
 
     def cancel(self) -> None:
         self._cancelled = True
@@ -305,9 +306,13 @@ class MLTestWorker(QThread):
                     return
 
                 payload = json.loads(out_path.read_text(encoding="utf-8"))
-                note = self.controller.save_ml_test_summary(
-                    self.model_id, payload["metrics_json"], payload["result"]
-                )
+                try:
+                    note = self.controller.save_ml_test_summary(
+                        self.model_id, payload["metrics_json"], payload["result"]
+                    )
+                except Exception:
+                    self._controller_logged = True
+                    raise
                 self.finished_ok.emit(payload["result"], note, self.job_token)
             except Exception as exc:
                 self.failed.emit(str(exc), self.job_token)
@@ -959,6 +964,8 @@ class MainWindow(QMainWindow):
                 "Model Performance",
                 "Pairwise Breakdown",
                 "User Activity Logs",
+                "System Logs",
+                "Error Logs Only",
                 "KUKA Reachability Summary",
             ]
         )
@@ -1026,14 +1033,16 @@ class MainWindow(QMainWindow):
         gt_layout.addWidget(self.admin_grasps_table)
         tabs.addTab(grasps_tab, "All Users' Grasp Records")
 
-        self.admin_logs_table = QTableWidget(0, 4)
-        self.admin_logs_table.setHorizontalHeaderLabels(["Time (UTC)", "User Email", "Action", "Details"])
+        self.admin_logs_table = QTableWidget(0, 6)
+        self.admin_logs_table.setHorizontalHeaderLabels(
+            ["Time (UTC)", "Level", "Module", "User Email", "Action", "Details"]
+        )
         self.admin_logs_table.setAlternatingRowColors(True)
         self.admin_logs_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         al_header = self.admin_logs_table.horizontalHeader()
         al_header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         al_header.setStretchLastSection(True)
-        for col_idx, width in enumerate((155, 180, 165, 320)):
+        for col_idx, width in enumerate((145, 72, 92, 165, 145, 260)):
             self.admin_logs_table.setColumnWidth(col_idx, width)
         tabs.addTab(self.admin_logs_table, "System Activity Logs")
 
@@ -1131,6 +1140,12 @@ class MainWindow(QMainWindow):
         elif self._current_page == "admin" and "admin" in self.pages:
             self.refresh_admin_console()
 
+    def _format_log_line(self, log: ActivityLog, *, include_user: bool = False) -> str:
+        """Render an ActivityLog record with level, module, action, and readable details."""
+        level, module, summary = self.controller.describe_log(log)
+        user_part = f" ({log.user_email})" if include_user else ""
+        return f"[{log.created_at[:19]}] [{level}] [{module}]{user_part} {log.action} — {summary}"
+
     def refresh_dashboard(self) -> None:
         try:
             summary = self.controller.get_dashboard_summary(scope="mine")
@@ -1150,10 +1165,7 @@ class MainWindow(QMainWindow):
         self.rep_runs_lbl.setText(str(summary["total_runs"]))
         self.rep_models_lbl.setText(str(summary["trained_models"]))
 
-        lines = [
-            f"[{log.created_at[:19]}] {log.action} — {log.details}"
-            for log in summary["recent_logs"]
-        ]
+        lines = [self._format_log_line(log) for log in summary["recent_logs"]]
         self.dash_activity_box.setPlainText("\n".join(lines) if lines else "No activity recorded yet.")
 
     def _start_simulation(self) -> None:
@@ -1256,6 +1268,9 @@ class MainWindow(QMainWindow):
         self.sim_start_btn.setEnabled(True)
         self.sim_cancel_btn.setEnabled(False)
         self.sim_status_lbl.setText(f"Error: {err}")
+        if err != "Simulation cancelled by user.":
+            self.controller.record_system_error("Simulation", err, action="simulation_failed")
+            self.refresh_dashboard()
         QMessageBox.critical(self, "Simulation Error", err)
 
     def _launch_replay_subprocess(self, record: GraspRecord) -> None:
@@ -1269,6 +1284,13 @@ class MainWindow(QMainWindow):
                 f"(base {record.arm_base_index})."
             )
         except OSError as exc:
+            self.controller.record_system_error(
+                "Replay",
+                exc,
+                action="replay_failed",
+                extra={"record_id": record.id, "gripper_type": record.gripper_type},
+            )
+            self.refresh_dashboard()
             QMessageBox.warning(self, "Replay Error", f"Could not start 3D replay process: {exc}")
 
     def _replay_representative(self) -> None:
@@ -1556,6 +1578,11 @@ class MainWindow(QMainWindow):
         self.ml_test_btn.setText("Test Model")
         self.ml_train_btn.setEnabled(True)
         self._on_trained_model_changed()
+        if err_msg != "ML test cancelled by user." and not getattr(
+            self.ml_test_worker, "_controller_logged", False
+        ):
+            self.controller.record_system_error("ML", err_msg, action="ml_testing_failed")
+            self.refresh_dashboard()
         if token != self._ml_job_seq:
             return
         self.ml_test_acc_lbl.setText("Prediction Accuracy: --")
@@ -1608,8 +1635,35 @@ class MainWindow(QMainWindow):
                 lines.append(f"{pair}: {stats['success']}/{stats['total']} ({p_rate:.1f}%)")
         elif kind == "User Activity Logs":
             lines.append("--- Recent User Activity ---")
-            for log in self.controller.get_activity_logs(scope="mine", limit=30):
-                lines.append(f"[{log.created_at}] {log.action} | {log.details}")
+            logs = self.controller.get_system_logs(scope="mine", limit=50)
+            if not logs:
+                lines.append("No activity recorded yet.")
+            for log in logs:
+                lines.append(self._format_log_line(log))
+        elif kind == "System Logs":
+            is_admin = bool(self.controller.session and self.controller.session.user.is_admin)
+            log_scope = "all" if is_admin else "mine"
+            lines.append(
+                f"--- System Logs ({'All Users & System' if is_admin else 'My Account'}) ---"
+            )
+            logs = self.controller.get_system_logs(scope=log_scope, limit=100)
+            if not logs:
+                lines.append("No system logs recorded yet.")
+            for log in logs:
+                lines.append(self._format_log_line(log, include_user=is_admin))
+        elif kind == "Error Logs Only":
+            is_admin = bool(self.controller.session and self.controller.session.user.is_admin)
+            log_scope = "all" if is_admin else "mine"
+            lines.append(
+                f"--- Error Logs Only ({'All Users & System' if is_admin else 'My Account'}) ---"
+            )
+            logs = self.controller.get_system_logs(
+                scope=log_scope, level_filter="ERROR", limit=100
+            )
+            if not logs:
+                lines.append("No system errors recorded.")
+            for log in logs:
+                lines.append(self._format_log_line(log, include_user=is_admin))
         elif kind == "KUKA Reachability Summary":
             mine = self.controller.get_grasp_records(scope="mine", limit=2000)
             reachable = sum(1 for r in mine if r.arm_reachable)
@@ -1678,7 +1732,8 @@ class MainWindow(QMainWindow):
         try:
             self.admin_logs_table.setRowCount(len(logs))
             for i, log in enumerate(logs):
-                vals = [log.created_at[:19], log.user_email, log.action, str(log.details)]
+                level, module, summary = self.controller.describe_log(log)
+                vals = [log.created_at[:19], level, module, log.user_email, log.action, summary]
                 for c, val in enumerate(vals):
                     self.admin_logs_table.setItem(i, c, QTableWidgetItem(str(val)))
         finally:
