@@ -571,7 +571,7 @@ class MainWindow(QMainWindow):
         ml_btn.setProperty("quick", "true")
         ml_btn.clicked.connect(lambda: self.show_page("ml"))
 
-        ds_btn = QPushButton("View Dataset && Replay 3D")
+        ds_btn = QPushButton("View Dataset")
         ds_btn.setProperty("quick", "true")
         ds_btn.clicked.connect(lambda: self.show_page("dataset"))
 
@@ -610,7 +610,7 @@ class MainWindow(QMainWindow):
         l_layout.setContentsMargins(0, 4, 12, 0)
         l_layout.setSpacing(10)
 
-        lbl_grip = QLabel("Gripper Type (KUKA Mounted)")
+        lbl_grip = QLabel("Gripper Type")
         lbl_grip.setStyleSheet("font-size: 11pt;")
         l_layout.addWidget(lbl_grip)
         self.sim_gripper_combo = QComboBox()
@@ -649,9 +649,7 @@ class MainWindow(QMainWindow):
         row_nums.addLayout(col_seed)
         l_layout.addLayout(row_nums)
 
-        self.sim_live_preview_chk = QCheckBox(
-            "Show live 3D KUKA preview while running (auto-closes on completion)"
-        )
+        self.sim_live_preview_chk = QCheckBox("Show live 3D preview while running")
         self.sim_live_preview_chk.setChecked(True)
         l_layout.addWidget(self.sim_live_preview_chk)
 
@@ -672,23 +670,10 @@ class MainWindow(QMainWindow):
         self.sim_total_val_lbl = QLabel("Total Grasps : 0")
         self.sim_succ_val_lbl = QLabel("Successful : 0")
         self.sim_fail_val_lbl = QLabel("Failed : 0")
-        self.sim_summary_lbl = QLabel("KUKA Reachable : 0")
         for lbl in (self.sim_total_val_lbl, self.sim_succ_val_lbl, self.sim_fail_val_lbl):
             lbl.setStyleSheet("font-size: 10.5pt; border: none; background: transparent;")
             res_layout.addWidget(lbl)
-        self.sim_summary_lbl.setStyleSheet(
-            "font-size: 9.5pt; color: #4b5563; border: none; background: transparent;"
-        )
-        res_layout.addWidget(self.sim_summary_lbl)
         l_layout.addWidget(res_box)
-
-        note = QLabel(
-            "Headless collection uses the team demo_0 logic to preserve calibrated success/failure "
-            "ratios while streaming KUKA-reachable grasps to the live 3D window."
-        )
-        note.setWordWrap(True)
-        note.setStyleSheet("color: #6b7280; font-size: 9pt;")
-        l_layout.addWidget(note)
 
         btn_row = QHBoxLayout()
         self.sim_start_btn = QPushButton("Start Simulation")
@@ -766,7 +751,7 @@ class MainWindow(QMainWindow):
         refresh_btn = QPushButton("Refresh")
         refresh_btn.clicked.connect(self.refresh_dataset_table)
 
-        replay_btn = QPushButton("Replay Selected in 3D PyBullet")
+        replay_btn = QPushButton("Replay Selected in 3D")
         replay_btn.setProperty("primary", "true")
         replay_btn.clicked.connect(self._replay_selected_dataset_row)
 
@@ -811,9 +796,8 @@ class MainWindow(QMainWindow):
         layout.addWidget(self._make_page_title("ML Training"))
 
         banner = QLabel(
-            "Integrated scikit-learn pipeline (src/model/ml_service.py): selects the best 5-fold CV "
-            "candidate across Logistic Regression, Decision Tree, and Random Forest with pose-group "
-            "deduplication, persists checkpoints/metadata to SQLite + Supabase, and runs >= 10 unseen PyBullet tests."
+            "Select a robot/object dataset (requires >= 120 successful and >= 120 failed grasps) "
+            "and a classifier model, then evaluate it on the Testing tab."
         )
         banner.setWordWrap(True)
         banner.setStyleSheet(
@@ -851,7 +835,7 @@ class MainWindow(QMainWindow):
         t_form.addRow("Select Model:", self.ml_algo_combo)
         t_layout.addLayout(t_form)
 
-        self.ml_algo_hint_lbl = QLabel("LEAP Hand includes RBF SVM; PR2 supports all 4 classifiers (>= 120 Success & >= 120 Failed required).")
+        self.ml_algo_hint_lbl = QLabel("Tip: RBF SVM is recommended for LEAP Hand datasets.")
         self.ml_algo_hint_lbl.setWordWrap(True)
         self.ml_algo_hint_lbl.setStyleSheet("color: #4b5563; font-size: 9pt; background: transparent;")
         t_layout.addWidget(self.ml_algo_hint_lbl)
@@ -1167,12 +1151,11 @@ class MainWindow(QMainWindow):
         self.sim_total_val_lbl.setText("Total Grasps : 0")
         self.sim_succ_val_lbl.setText("Successful : 0")
         self.sim_fail_val_lbl.setText("Failed : 0")
-        self.sim_summary_lbl.setText("KUKA Reachable : 0")
         live_preview = self.sim_live_preview_chk.isChecked()
         self.sim_status_lbl.setText(
-            "Starting headless collector + live 3D KUKA preview..."
+            "Starting simulation with live 3D preview..."
             if live_preview
-            else "Starting headless PyBullet KUKA simulation..."
+            else "Starting simulation..."
         )
 
         self.worker = SimulationWorker(
@@ -1201,7 +1184,6 @@ class MainWindow(QMainWindow):
         self.sim_total_val_lbl.setText(f"Total Grasps : {collected} / {target}")
         self.sim_succ_val_lbl.setText(f"Successful : {successes}")
         self.sim_fail_val_lbl.setText(f"Failed : {collected - successes}")
-        self.sim_summary_lbl.setText(f"Collecting valid grasps ({collected}/{target})...")
 
     def _on_sim_finished(self, run: SimulationRun, records: list[GraspRecord], persist_msg: str) -> None:
         self.sim_start_btn.setEnabled(True)
@@ -1210,11 +1192,9 @@ class MainWindow(QMainWindow):
             100 if run.collected_samples >= run.requested_samples else self.sim_progress.value()
         )
         self.last_run_records = records
-        arm_reach_count = sum(1 for r in records if r.arm_reachable)
         self.sim_total_val_lbl.setText(f"Total Grasps : {run.collected_samples}")
         self.sim_succ_val_lbl.setText(f"Successful : {run.success_count}")
         self.sim_fail_val_lbl.setText(f"Failed : {run.collected_samples - run.success_count}")
-        self.sim_summary_lbl.setText(f"KUKA Reachable : {arm_reach_count}/{run.collected_samples}")
 
         self.save_plot_btn.setEnabled(bool(records))
         self.pose_canvas.plot_records(
@@ -1227,9 +1207,8 @@ class MainWindow(QMainWindow):
         QMessageBox.information(
             self,
             "Simulation Complete",
-            f"Collected {run.collected_samples} valid grasps "
-            f"({run.success_count} succeeded, {run.collected_samples - run.success_count} failed).\n"
-            f"KUKA Arm Reachable: {arm_reach_count}/{run.collected_samples} poses.\n\n{persist_msg}",
+            f"Collected {run.collected_samples} grasps "
+            f"({run.success_count} succeeded, {run.collected_samples - run.success_count} failed).\n\n{persist_msg}",
         )
 
     def _save_3d_plot(self) -> None:
@@ -1259,8 +1238,7 @@ class MainWindow(QMainWindow):
         try:
             subprocess.Popen(cmd, cwd=str(project_root))
             self.statusBar().showMessage(
-                f"Launched 3D PyBullet replay for {record.gripper_type} + {record.object_type} "
-                f"(base {record.arm_base_index})."
+                f"Opened 3D replay for {record.gripper_type} + {record.object_type}."
             )
         except OSError as exc:
             self.controller.record_system_error(
@@ -1430,10 +1408,10 @@ class MainWindow(QMainWindow):
             )
         elif not has_ckpt:
             self.ml_test_acc_lbl.setText(
-                "Prediction Accuracy: -- (retrain on this device to enable live PyBullet inference)"
+                "Prediction Accuracy: -- (train on this device to enable testing)"
             )
         else:
-            self.ml_test_acc_lbl.setText("Prediction Accuracy: -- (ready to run >= 10 unseen trials)")
+            self.ml_test_acc_lbl.setText("Prediction Accuracy: -- (ready to test)")
 
     def _start_ml_training(self) -> None:
         if self.ml_train_worker is not None and self.ml_train_worker.isRunning():
@@ -1471,8 +1449,8 @@ class MainWindow(QMainWindow):
         self.ml_train_btn.setEnabled(False)
         self.ml_train_btn.setText("Training...")
         self.ml_test_btn.setEnabled(False)
-        self.ml_status_lbl.setText("Status: Running 5-fold CV & holdout evaluation...")
-        self.statusBar().showMessage("Training ML classifier...")
+        self.ml_status_lbl.setText("Status: Training and evaluating model...")
+        self.statusBar().showMessage("Training model...")
 
         self.ml_train_worker = MLTrainWorker(self.controller, ds_key, alg_id, token)
         self.ml_train_worker.finished_ok.connect(self._on_ml_train_finished)
@@ -1501,10 +1479,10 @@ class MainWindow(QMainWindow):
             self,
             "ML Training Complete",
             f"Model: {model.model_name}\n"
-            f"Pairing: {meta.get('pairing', '')}\n"
-            f"5-Fold CV Accuracy: {cv_txt}\n"
+            f"Dataset: {meta.get('pairing', '')}\n"
+            f"CV Accuracy: {cv_txt}\n"
             f"Validation Accuracy: {val_txt}\n\n{sync_note}\n"
-            "Switch to the Testing tab to run >= 10 unseen PyBullet grasps.",
+            "Switch to the Testing tab to evaluate on unseen trials.",
         )
 
     def _on_ml_train_failed(self, err_msg: str, token: int) -> None:
@@ -1528,12 +1506,10 @@ class MainWindow(QMainWindow):
         token = self._ml_job_seq
 
         self.ml_test_btn.setEnabled(False)
-        self.ml_test_btn.setText("Running PyBullet...")
+        self.ml_test_btn.setText("Testing...")
         self.ml_train_btn.setEnabled(False)
-        self.ml_test_acc_lbl.setText(
-            f"Running {n_trials} unseen PyBullet grasps (predicting pre-closure)..."
-        )
-        self.statusBar().showMessage(f"Executing {n_trials} unseen ML test grasps in PyBullet...")
+        self.ml_test_acc_lbl.setText(f"Running {n_trials} test trials...")
+        self.statusBar().showMessage(f"Running {n_trials} ML test trials...")
 
         self.ml_test_worker = MLTestWorker(self.controller, str(model_id), n_trials, token)
         self.ml_test_worker.finished_ok.connect(self._on_ml_test_finished)
@@ -1576,10 +1552,10 @@ class MainWindow(QMainWindow):
         self._refresh_ml_models_combo(select_model_id=str(result["model_id"]))
         QMessageBox.information(
             self,
-            "Unseen ML Test Complete",
+            "ML Testing Complete",
             f"Model: {result['model_name']}\n"
-            f"Test Seed: {result['seed']}\n"
-            f"Unseen Test Accuracy: {acc:.1%} ({correct_cnt}/{len(trials)})\n"
+            f"Seed: {result['seed']}\n"
+            f"Prediction Accuracy: {acc:.1%} ({correct_cnt}/{len(trials)})\n"
             f"Physical Grasp Success Rate: {phys_rate:.1%}\n\n{sync_note}",
         )
 

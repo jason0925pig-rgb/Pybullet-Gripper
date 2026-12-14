@@ -84,7 +84,7 @@ class QtViewsTests(unittest.TestCase):
 
             # Verify removed Simulation widgets & labels
             self.assertFalse(hasattr(user_win, "sim_replay_demo_btn"))
-            self.assertNotIn("Collisions Skipped", user_win.sim_summary_lbl.text())
+            self.assertFalse(hasattr(user_win, "sim_summary_lbl"))
 
             # Clicking Train Model with < 120 samples per class prompts the user
             warnings: list[tuple[str, str]] = []

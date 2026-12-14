@@ -228,9 +228,9 @@ class LoginWindow(QWidget):
         root.addWidget(subtitle)
 
         cloud_text = (
-            "Cloud Sync: Supabase Connected (Auth + Postgres)"
+            "Cloud Sync: Connected"
             if self.controller.config.supabase_enabled
-            else "Storage Mode: Offline Local SQLite"
+            else "Storage Mode: Offline"
         )
         self.cloud_badge = QLabel(cloud_text)
         self.cloud_badge.setStyleSheet(
@@ -315,7 +315,7 @@ class LoginWindow(QWidget):
 
         hint = QLabel(
             "Use the Register tab to create a cloud-synced account. "
-            "Previously signed-in accounts can also sign in offline via local SQLite."
+            "Previously signed-in accounts can also sign in offline."
         )
         hint.setWordWrap(True)
         hint.setMinimumHeight(36)
@@ -413,7 +413,7 @@ class LoginWindow(QWidget):
         if pw != confirm:
             QMessageBox.warning(self, "Registration Error", "Passwords do not match.")
             return
-        self._set_busy(True, "Creating account on Supabase...")
+        self._set_busy(True, "Creating account...")
         self.auth_worker = AuthWorker(self.controller, "register", email, pw, display_name=name)
         self.auth_worker.succeeded.connect(self._on_auth_succeeded)
         self.auth_worker.failed.connect(self._on_auth_failed)
@@ -442,19 +442,17 @@ class LoginWindow(QWidget):
         browser = QTextBrowser()
         browser.setHtml(
             """
-            <h3>GraspLab — COMP0213 Robotic Grasping Tool</h3>
-            <p><b>Architecture:</b> Model-View-Controller (MVC) in PyQt6.</p>
-            <p><b>Supported Robot Configurations:</b> KUKA iiwa 7-DoF Arm mounted with
-            PR2 Parallel Gripper or 16-DoF LEAP Hand across 4 candidate base mounts.</p>
-            <p><b>Cloud &amp; Local Storage:</b> Dual persistence using local SQLite
-            (<code>data/grasplab.db</code>) and Supabase Auth + Postgres with Row Level Security.</p>
+            <h3>GraspLab — Robotic Grasping &amp; ML Platform</h3>
+            <p>Simulate robotic grasps in PyBullet, organize datasets across devices,
+            and train machine learning models to predict grasp success.</p>
+            <p><b>Supported Configurations:</b> KUKA iiwa Arm with PR2 Parallel Gripper or LEAP Hand
+            (Cube &amp; Cylinder objects).</p>
             <hr>
-            <h4>FAQ</h4>
-            <p><b>1. How do I switch grippers or objects?</b><br>
-            Sign in, go to <i>Simulation</i>, and choose KUKA + PR2 or KUKA + LEAP along with Cube or Cylinder.</p>
-            <p><b>2. How does the 3D live preview work?</b><br>
-            Data collection runs headless at full speed using the team collector, while the live 3D
-            PyBullet window showcases arm-reachable poses on the KUKA iiwa arm and auto-closes when done.</p>
+            <h4>Quick Guide</h4>
+            <p><b>1. Simulation:</b> Choose a gripper, object, and sample count, then click
+            <b>Start Simulation</b>.</p>
+            <p><b>2. ML Training &amp; Testing:</b> Select a dataset pairing (at least 120 successful
+            and 120 failed grasps), train a classifier, and test it on unseen trials.</p>
             """
         )
         layout.addWidget(browser)

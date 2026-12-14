@@ -398,7 +398,7 @@ class GraspSimulator:
                             n_samples,
                             sum(r.success for r in records),
                             rejected_count,
-                            f"Attempt {attempt}: skipped ({rejection})",
+                            f"Sampling grasp pose... ({len(records)}/{n_samples})",
                         )
                     continue
 
@@ -452,14 +452,13 @@ class GraspSimulator:
                     trial_callback(base_idx, pos, grasp_pos, ori, success)
 
                 if progress_callback is not None:
-                    status_label = "SUCCESS" if success else f"FAIL ({fail_reason})"
-                    arm_tag = f"KUKA base {stored_base}" if arm_reachable else "out of arm reach"
+                    status_label = "Success" if success else "Failed"
                     progress_callback(
                         len(records),
                         n_samples,
                         sum(r.success for r in records),
                         rejected_count,
-                        f"Collected {len(records)}/{n_samples} ({arm_tag}): {status_label}",
+                        f"Collected {len(records)}/{n_samples} · {status_label}",
                     )
         except p.error as exc:
             raise SimulationError(f"PyBullet simulation failed: {exc}") from exc

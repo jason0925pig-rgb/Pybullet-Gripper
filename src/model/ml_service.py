@@ -233,7 +233,7 @@ class GraspMLClassifier(BaseGraspClassifier):
         if not set(required_cols).issubset(dataset.columns):
             raise ValidationError(f"Training dataset must contain columns: {required_cols}")
         if dataset.empty:
-            raise ValidationError("No grasp records found in SQLite for the selected configuration.")
+            raise ValidationError("No grasp records found for the selected dataset.")
 
         clean = dataset[required_cols].dropna().copy()
         for col in FEATURE_COLUMNS:
@@ -251,7 +251,7 @@ class GraspMLClassifier(BaseGraspClassifier):
             missing_neg = max(0, self.MIN_SAMPLES_PER_CLASS - neg_count)
             raise ValidationError(
                 f"Insufficient valid data to train model: require at least {self.MIN_SAMPLES_PER_CLASS} "
-                f"successful and {self.MIN_SAMPLES_PER_CLASS} failed valid grasps in SQLite "
+                f"successful and {self.MIN_SAMPLES_PER_CLASS} failed valid grasps "
                 f"(currently Success={pos_count}, Failed={neg_count}; "
                 f"missing {missing_pos} Success and {missing_neg} Failed)."
             )
@@ -387,7 +387,7 @@ class GraspMLService:
             "failure_count": neg,
             "required_per_class": req,
             "ready": ready,
-            "message": f"SQLite ({pair_txt}): {len(sqlite_df)} valid samples (Success={pos}, Failed={neg}) — {status_txt}",
+            "message": f"{pair_txt}: {len(sqlite_df)} valid samples (Success={pos}, Failed={neg}) — {status_txt}",
         }
 
     def train_from_sqlite(
