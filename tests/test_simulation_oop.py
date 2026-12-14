@@ -121,7 +121,7 @@ class SimulationOOPTests(unittest.TestCase):
                     "--object",
                     "cube_small",
                     "--samples",
-                    "2",
+                    "6",
                     "--seed",
                     "42",
                     "--result-out",
@@ -138,9 +138,11 @@ class SimulationOOPTests(unittest.TestCase):
             self.assertTrue(out_json.is_file())
             self.assertTrue(feed_jsonl.is_file())
             payload = json.loads(out_json.read_text(encoding="utf-8"))
-            self.assertEqual(payload["run"]["collected_samples"], 2)
+            self.assertEqual(payload["run"]["collected_samples"], 6)
+            arm_reach_cnt = sum(1 for r in payload["records"] if r["arm_reachable"])
             feed_lines = [json.loads(line) for line in feed_jsonl.read_text(encoding="utf-8").splitlines() if line.strip()]
-            self.assertGreaterEqual(len(feed_lines), 3)
+            self.assertGreaterEqual(len(feed_lines), 2)
+            self.assertEqual(len(feed_lines), arm_reach_cnt + 1)
             self.assertTrue(feed_lines[-1].get("done"))
 
 
