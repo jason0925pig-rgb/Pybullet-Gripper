@@ -2,29 +2,67 @@
 
 ## Scope
 
-The two project pairs are PR2/cube and WSG-50/cylinder. LEAP results provide
-a historical comparison. GUI integration of the user
-training and prediction workflow remains separate from these experiments.
+The current pairings are PR2/cube and LEAP/cylinder. The benchmark uses the
+standalone PyBullet collectors and the same training API available to the GUI.
+It does not measure KUKA reachability or the separate MVC implementation.
 
 ## Current six-model benchmark
 
-[Full metrics](../output/integration_v1/comparison.csv) include precision, recall,
-F1 and confusion counts. Each pair used 120 successes and 120 failures,
-with 192 training rows and 48 validation rows. Five-fold CV selected settings
-within each family. All three predictions were recorded before closure on
-each of 100 new attempts per pair. Test sampling preserved natural class ratios.
+[Full metrics](../output/integration_v2/comparison.csv) · [Reproduction commands](../experiments/README.md)
+
+Both classifiers and test simulations use the measured six-dimensional pose
+before finger closure. Five-fold cross-validation on the training partition
+selects hyperparameters within each family. Each fitted model is scored on
+the held-out 20% without refitting. The three models for a pair then predict
+on the same 100 fresh trials before closure. Physical success and prediction
+accuracy are separate measures.
+
+| Pair | Selected candidate | CV | Validation | Independent test |
+| --- | --- | ---: | ---: | ---: |
+| PR2 / cube | Logistic regression, C = 10 | 65.64% | 66.67% | 66% |
+| PR2 / cube | Decision tree, depth 4 | 64.60% | 62.50% | 68% |
+| PR2 / cube | Random forest, depth 4 | 61.40% | 75.00% | 73% |
+| LEAP / cylinder | Decision tree, depth 2 | 62.81% | 61.00% | 64% |
+| LEAP / cylinder | Random forest, depth 4 | 64.50% | 64.00% | 64% |
+| LEAP / cylinder | RBF SVM, C = 10, gamma = 0.05 | 64.62% | 63.00% | 68% |
+
+PR2 retains the [original run](../output/integration_v1/pr2/): 213 successes
+in 500 collected trials (seed 14201), 192 training and 48 validation rows,
+and 44 successes in 100 independent trials (seed 14211).
+
+### LEAP reference protocol
+
+The centered approach targets the cylinder center. The [raw batch](../output/integration_v2/leap/grasps.csv)
+contains 1,173 successes and 1,427 failures (seed 51001). Grouping nearby
+poses within 1 mm and 1 degree produced 2,595 groups, including one with
+both labels. We retained the first observation per group before selecting
+1,000 examples of each label without replacement (seed 20261124).
+The [split](../output/integration_v2/leap/split.csv) uses 1,600 training
+and 400 validation rows (seed 42). SVM standardization is fitted inside
+each training fold. The final SVM also estimates probabilities, while
+classification uses its predicted labels.
+
+[Independent test](../output/integration_v2/leap/independent/test_predictions.csv)
+seed 51011 yielded 49 stable grasps out of 100. The forest had the highest
+held-out validation accuracy. The SVM had the highest test accuracy, a
+difference of four correct predictions on this batch. No model reached
+70% on this run. This is a single fixed-seed benchmark, separate from the
+exploratory repeated-split studies. Results depend on the hand, object,
+sampling protocol and physics environment.
+
+## Archived WSG-50 benchmark (1 N)
+
+The [previous six-model table](../output/integration_v1/comparison.csv)
+used 120 examples per class for each pair, with 192 training and 48
+validation rows. The PR2 rows are retained above.
 
 | Pair | Classifier | CV | Validation | Test |
 | --- | --- | ---: | ---: | ---: |
-| PR2 / cube | Logistic regression | 65.64% | 66.67% | 66% |
-| PR2 / cube | Decision tree | 64.60% | 62.50% | 68% |
-| PR2 / cube | Random forest | 61.40% | 75.00% | 73% |
 | WSG-50 / cylinder | Logistic regression with absolute pitch | 96.88% | 100% | 94% |
 | WSG-50 / cylinder | Decision tree | 98.43% | 100% | 100% |
 | WSG-50 / cylinder | Random forest | 97.91% | 100% | 96% |
 
-PR2 yielded 213/500 successes during collection (14201) and 44/100 during
-testing (14211). WSG-50 yielded 181/700 (14202) and 25/100 (14212).
+WSG-50 yielded 181/700 (14202) and 25/100 (14212).
 WSG-50 used the cylinder URDF inertia, 1 N per slider and a 1 mm opening
 check. This check excluded 34 development and six test candidates in
 addition to collision filtering. The scores apply to accepted poses under
@@ -132,7 +170,7 @@ Revalidate when changing the physics.
 [Independent test](../output/wsg50_cylinder_v1/independent_9203/test_predictions.csv) ·
 [Robustness](../output/wsg50_robustness_seed9301/comparison.csv)
 
-## Historical LEAP/cylinder experiment
+## Historical LEAP/cylinder pilot (240 rows)
 
 The LEAP run used the current 0.144 kg pilot cylinder. Two development batches
 (seeds 2001 and 2002) produced 500 valid trials, with 241 successes and 259

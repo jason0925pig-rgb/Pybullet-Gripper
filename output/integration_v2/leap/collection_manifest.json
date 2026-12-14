@@ -1,0 +1,12 @@
+{
+  "run_id": "batch_leap",
+  "pairing": "LEAP/grasp_cylinder",
+  "completed_trials": 2600,
+  "collector_sha256": "d1975369086f92c9ec986952d5900b28545e32f5c30f8454141aae4b74938b71",
+  "hashes": {
+    "config.json": "b97c018d8d9e845508f256747458768078d952f66629b8a20e08499f275a82bd",
+    "grasps.csv": "f71cfad54aa81a72387da5a119463ed47718933ae4083dbd657db6af527246f2",
+    "attempts.csv": "ac21e873af13e1b3b733489169fa6a290ce7760b117d405fd3057db200ba5865",
+    "provenance.csv": "28cf9b15962257da1ce0db2e47f5b1cd88f5b304ee729b15830597966d37fc60"
+  }
+}

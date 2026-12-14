@@ -10,7 +10,7 @@ training data and fitted models.
 | Component | What works today |
 | --- | --- |
 | PyQt6 interface | Demo login, navigation and randomly generated grasp records. |
-| Simulation | PR2 with a cube and WSG-50 with a cylinder produce real PyBullet trials. |
+| Simulation | PR2 with a cube and LEAP with a cylinder produce real PyBullet trials. |
 | Machine learning | Prepare data, train a classifier, test fresh grasps and read local results through the Python API. |
 | Integration pending | Connect the GUI to simulation and ML, enforce user ownership and display real records and reports. |
 
@@ -55,7 +55,15 @@ python pr2_gripper.py --direct --samples 5 --seed 42 --output output/quick_start
 Inspect `grasps.csv` for poses and outcomes, `attempts.csv` for diagnostics
 and `config.json` for settings. Pick a fresh output folder for each run to
 avoid overwriting files. Omit `--direct` to open the PyBullet viewer.
-Five grasps demonstrate collection. Training needs 120 examples of each label.
+Five grasps demonstrate collection. Use the bundled data below for training.
+
+| Pair | Balanced rows | Train / validation | Available models |
+| --- | ---: | ---: | --- |
+| PR2 / cube | 240 | 192 / 48 | Logistic regression, decision tree, random forest |
+| LEAP / cylinder | 2,000 | 1,600 / 400 | Decision tree, random forest, RBF SVM |
+
+Each dataset has equal numbers of successful and unsuccessful grasps.
+WSG-50 remains available for [historical comparisons](experiments/README.md#wsg-50-and-cylinder).
 
 ### Train and test with bundled data
 
@@ -70,6 +78,14 @@ result = test_model(training["model_run_id"], n_trials=10)
 print(f"Validation accuracy: {training['validation_accuracy']:.1%}")
 print(f"Independent test accuracy: {result['accuracy']:.1%}")
 print(result["output"])
+```
+
+For LEAP, replace the training call with
+`train_model("integration_v2/leap/balanced", "svm")`. Use its returned run ID
+for the test. To compare all six models using the bundled datasets, run:
+
+```bash
+python -m experiments.benchmark_models --output output/paired_recheck
 ```
 
 Accuracy counts correct predictions of both success and failure. The ten
@@ -100,7 +116,7 @@ flowchart LR
 | Start here | Responsibility |
 | --- | --- |
 | [main.py](main.py), [login.ui](login.ui), [main_window.ui](main_window.ui) | GUI prototype and event handlers. |
-| [pr2_gripper.py](pr2_gripper.py), [wsg_gripper_v2.py](wsg_gripper_v2.py) | Collect trials for the two supported pairs. |
+| [pr2_gripper.py](pr2_gripper.py), [leap_gripper.py](leap_gripper.py) | Collect trials for the two supported pairs. |
 | [ml_api.py](ml_api.py) | Public entry points for the controller. |
 | [prepare_dataset.py](prepare_dataset.py), [ml_training.py](ml_training.py) | Validate records, balance labels, split data and select model settings. |
 | [run_independent_test.py](run_independent_test.py) | Reload the fitted model, predict before closure and compare with lift outcomes. |
@@ -119,6 +135,6 @@ six pose features and 120 examples of each label (0 = failure, 1 = success).
 
 - [Collection guide](ML_DATA_COLLECTION.md) — simulator entry points, measurement timing and file formats.
 - [ML API guide](docs/ML_API.md) — inputs, return values, run IDs and error handling.
-- [Experiment report](docs/ML_EXPERIMENT_REPORT.md) — validation and independent test results for logistic regression, decision tree and random forest.
-- [Offline experiments](experiments/README.md) — reproduce the [six-model benchmark](output/integration_v1/comparison.csv) or replay historical studies.
+- [Experiment report](docs/ML_EXPERIMENT_REPORT.md) — validation and independent test results for each pair.
+- [Offline experiments](experiments/README.md) — reproduce the [six-model benchmark](output/integration_v2/comparison.csv) or replay historical studies.
 - [Coursework brief](OOP%20-%20Final%20CW%20Description2026.pdf) — application requirements.

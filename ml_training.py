@@ -10,6 +10,7 @@ from sklearn.metrics import accuracy_score, confusion_matrix, precision_recall_f
 from sklearn.model_selection import StratifiedKFold, train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import FunctionTransformer, StandardScaler
+from sklearn.svm import SVC
 from sklearn.tree import DecisionTreeClassifier
 
 from inspect_dataset import FEATURE_COLUMNS
@@ -41,6 +42,14 @@ def evaluate(y_true, predictions) -> dict:
 
 def candidates(seed: int = 42, model_family: str = "all", *, pairing=None) -> dict:
     """Build candidate estimators. Historical "all" covers logistic regression and trees."""
+    if model_family == "svm":
+        return {
+            f"svm_C_{value:g}_gamma_{gamma:g}": Pipeline([
+                ("scaler", StandardScaler()),
+                ("classifier", SVC(kernel="rbf", C=value, gamma=gamma, random_state=seed)),
+            ])
+            for value in (0.5, 2, 10) for gamma in (0.05, 0.2)
+        }
     if model_family == "random_forest":
         return {
             f"forest_depth_{depth}": RandomForestClassifier(

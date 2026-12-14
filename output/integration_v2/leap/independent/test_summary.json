@@ -1,0 +1,82 @@
+{
+  "completed_requested_test": true,
+  "valid_test_attempts": 100,
+  "candidate_status_counts": {
+    "rejected_grasp_floor_collision": 144,
+    "completed": 100,
+    "rejected_initial_collision": 36
+  },
+  "prediction_metrics": {
+    "accuracy": 0.64,
+    "success_precision": 0.6444444444444445,
+    "success_recall": 0.5918367346938775,
+    "success_f1": 0.6170212765957447,
+    "tn": 35,
+    "fp": 16,
+    "fn": 20,
+    "tp": 29
+  },
+  "metrics_by_candidate": {
+    "tree_depth_2": {
+      "accuracy": 0.64,
+      "success_precision": 0.6444444444444445,
+      "success_recall": 0.5918367346938775,
+      "success_f1": 0.6170212765957447,
+      "tn": 35,
+      "fp": 16,
+      "fn": 20,
+      "tp": 29
+    },
+    "forest_depth_4": {
+      "accuracy": 0.64,
+      "success_precision": 0.6140350877192983,
+      "success_recall": 0.7142857142857143,
+      "success_f1": 0.660377358490566,
+      "tn": 29,
+      "fp": 22,
+      "fn": 14,
+      "tp": 35
+    },
+    "svm_C_10_gamma_0.05": {
+      "accuracy": 0.68,
+      "success_precision": 0.6666666666666666,
+      "success_recall": 0.6938775510204082,
+      "success_f1": 0.68,
+      "tn": 34,
+      "fp": 17,
+      "fn": 15,
+      "tp": 34
+    }
+  },
+  "physical_grasp_success_rate": 0.49,
+  "exact_measured_feature_overlap_with_development_cohort": 0,
+  "fit_performed": false,
+  "threshold_or_parameters_changed": false,
+  "warning": "small test set; only LEAP/grasp_cylinder and measured pre-closure prediction",
+  "source_hashes": {
+    "output/integration_v2/leap/cohort_manifest.json": "5934059009dec31ff9f6d40f21404b476033e360255d7dd67fbd5753995934db",
+    "version1_gripper": "962025d2c3093aba78af49e4150382e82e4803370788a44390bfe6739af0e2b9",
+    "leap_gripper.py": "d1975369086f92c9ec986952d5900b28545e32f5c30f8454141aae4b74938b71",
+    "grasp_cylinder.urdf": "efe0e6d8c3f717059946911a14fc7fa7401aae6f81271741d9d25d13533305cc",
+    "leap_hand/dip.stl": "9222f0ee1fa0077c70a219f7952df6f4208b003ad06a608e006cd0d8057d4b1c",
+    "leap_hand/fingertip.stl": "e149e01e395b58950332dc2e2bda4b51b5557328a73c80b990d184c2e84dcc53",
+    "leap_hand/mcp_joint.stl": "56af82c57b469d491f544d6de12e2696b4284b50e89ca271502aaa0631f04b59",
+    "leap_hand/palm_lower.stl": "eae47756f1a1978b255a36c0b75c24c0af886d10026c2950a2b0acef66f09c8c",
+    "leap_hand/pip.stl": "b778405c95127023c8b110e6e2f5a181ad8a46dadc2ac98d3f038debae52ef33",
+    "leap_hand/robot.urdf": "b3f29881e1c013f8b4eda85e9afecc6b2f4b89b5b49b643183ef6031422ed7f4",
+    "leap_hand/thumb_dip.stl": "7261cf99cd44ae42360dc72a417c2526a73ec8ff4c446858042d6d0675b4f2bf",
+    "leap_hand/thumb_fingertip.stl": "b43c5a13cf67a25da5ea64afafdcae2179b53971f940375c94656919d717dfb0",
+    "leap_hand/thumb_pip.stl": "40532d5d555e150748f8563fb378ab3d0839b9221eb5ef108e86fde01a98dfe0",
+    "output/integration_v2/leap/collection_manifest.json": "3a2d9868116b7eecc6658bf1644554c97cb0fc10e1f553a16c3755ed46e83604",
+    "output/integration_v2/leap/config.json": "b97c018d8d9e845508f256747458768078d952f66629b8a20e08499f275a82bd",
+    "output/integration_v2/leap/grasps.csv": "f71cfad54aa81a72387da5a119463ed47718933ae4083dbd657db6af527246f2",
+    "output/integration_v2/leap/attempts.csv": "ac21e873af13e1b3b733489169fa6a290ce7760b117d405fd3057db200ba5865",
+    "output/integration_v2/leap/provenance.csv": "28cf9b15962257da1ce0db2e47f5b1cd88f5b304ee729b15830597966d37fc60"
+  },
+  "output_hashes": {
+    "test_protocol.json": "51aab135c1affd34c1c6b01490fe869bf33308a5f48319aa63cfb726b11df735",
+    "attempts.csv": "273b8991d2392b1737dbb3179a50a3d8e186253eadd820f6df15f5e73ece52e9",
+    "test_predictions.csv": "412b12d11d56ac7acfc80c9f99e84fae1ea006438563127631c0cac35fed1d42",
+    "events.jsonl": "ce65e8c659561924ac13d627de6a2c3a5a12a0ab7701f5eb7f0de108f8e4c51f"
+  }
+}

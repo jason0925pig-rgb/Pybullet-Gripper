@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,7 +20,7 @@ class MLApiTests(unittest.TestCase):
         runs.start()
         self.addCleanup(runs.stop)
 
-    def test_dataset_details_for_both_pairs(self):
+    def test_original_pr2_and_archived_wsg_datasets(self):
         for name, pairing in [("pr2", "PR2/cube_small"), ("wsg", "WSG-50/grasp_cylinder")]:
             info = api.get_dataset_details(f"integration_v1/{name}/balanced")
             self.assertEqual(info["pairing"], pairing)
@@ -27,6 +28,52 @@ class MLApiTests(unittest.TestCase):
             self.assertEqual(info["selected_rows"], 240)
             self.assertEqual(info["feature_columns"], api.FEATURE_COLUMNS)
             json.dumps(info)
+
+    def test_model_options_follow_pairing(self):
+        self.assertEqual(api.list_models(), api.list_models("PR2/cube_small"))
+        self.assertEqual([m["model_id"] for m in api.list_models("LEAP/grasp_cylinder")],
+                         ["decision_tree", "random_forest", "svm"])
+        with self.assertRaisesRegex(ValueError, "Unsupported pairing"):
+            api.list_models("LEAP/cube_small")
+        with self.assertRaisesRegex(ValueError, "unavailable"):
+            api.train_model("integration_v1/pr2/balanced", "svm")
+        with self.assertRaisesRegex(ValueError, "unavailable"):
+            api.train_model("leap_cylinder_v1/balanced", "logistic_regression")
+
+    def test_pilot_is_too_small_for_current_leap_protocol(self):
+        with self.assertRaisesRegex(ValueError, "Need 1000 per class"):
+            api.prepare_training_data("leap_cylinder_v1/batch_2001")
+        with self.assertRaisesRegex(ValueError, "1,000 samples per class"):
+            api.train_model("leap_cylinder_v1/balanced", "decision_tree")
+
+    def test_leap_svm_training_and_independent_test(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            data = api.prepare_training_data("integration_v2/leap")
+        self.assertEqual(data["pairing"], "LEAP/grasp_cylinder")
+        self.assertEqual(data["class_counts"], {"0": 1000, "1": 1000})
+        dataset_id = data["dataset_id"]
+        self.assertEqual(api.get_dataset_details(dataset_id)["selected_rows"], 2000)
+        trained = api.train_model(dataset_id, "svm")
+        self.assertEqual((trained["training_rows"], trained["validation_rows"]), (1600, 400))
+        run_id = trained["model_run_id"]
+        details = api.get_model_details(run_id)
+        self.assertEqual(details["classifier_params"]["kernel"], "rbf")
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = api.test_model(run_id, 10)
+        self.assertEqual(len(result["trials"]), 10)
+        self.assertEqual(api.get_test_history(run_id)[0]["accuracy"], result["accuracy"])
+
+    def test_leap_batch_rejects_unrelated_hand_assets(self):
+        source = api.OUTPUT / "leap_cylinder_v1/batch_2001"
+        batch = api.RUNS / "wrong_hand"
+        batch.mkdir()
+        for name in ("attempts.csv", "grasps.csv"):
+            shutil.copyfile(source / name, batch / name)
+        config = json.loads((source / "config.json").read_text())
+        config["gripper"] = "another_hand/robot.urdf"
+        (batch / "config.json").write_text(json.dumps(config))
+        with self.assertRaisesRegex(ValueError, "LEAP hand URDF"):
+            api.prepare_training_data(batch.relative_to(api.OUTPUT).as_posix())
 
     def test_invalid_ids_and_missing_run(self):
         for value in (None, "", "../outside"):

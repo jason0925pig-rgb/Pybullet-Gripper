@@ -19,16 +19,25 @@ from run_independent_test import run_test
 
 OUTPUT = ROOT / "output"
 RUNS = OUTPUT / "ml_runs"
+LEAP_PAIR = "LEAP/grasp_cylinder"
+PER_CLASS = {"PR2/cube_small": 120, LEAP_PAIR: 1000, "WSG-50/grasp_cylinder": 120}
 MODELS = {
     "logistic_regression": "Logistic Regression",
     "decision_tree": "Decision Tree",
     "random_forest": "Random Forest",
+    "svm": "RBF SVM",
 }
 
 
-def list_models() -> list:
-    """Return model IDs and display names for the model selector."""
-    return [{"model_id": key, "display_name": value} for key, value in MODELS.items()]
+def list_models(pairing: str = "PR2/cube_small") -> list:
+    """Return choices for the dataset pairing. No argument keeps the PR2 menu."""
+    if not isinstance(pairing, str) or pairing not in PER_CLASS:
+        raise ValueError(f"Unsupported pairing: {pairing}")
+    if pairing == LEAP_PAIR:
+        ids = ("decision_tree", "random_forest", "svm")
+    else:
+        ids = ("logistic_regression", "decision_tree", "random_forest")
+    return [{"model_id": key, "display_name": MODELS[key]} for key in ids]
 
 
 def _output_directory(identifier: str) -> Path:
@@ -61,17 +70,28 @@ def _register_batch(source: Path, folder: Path) -> Path:
     gripper = completed.gripper.iloc[0]
     obj = completed.object.iloc[0]
     supported = {("PR2", "cube_small"): "pr2_gripper.py",
+                 ("LEAP", "grasp_cylinder"): "leap_gripper.py",
                  ("WSG-50", "grasp_cylinder"): "wsg_gripper_v2.py"}
     if ((gripper, obj) not in supported or not completed.gripper.eq(gripper).all()
             or not completed.object.eq(obj).all() or config.get("object") != f"{obj}.urdf"):
-        raise ValueError("Expected one PR2/cube or WSG-50/cylinder batch.")
+        raise ValueError("Expected one PR2/cube, LEAP/cylinder or archived WSG-50/cylinder batch.")
     if gripper == "PR2":
         from pr2_gripper import PR2Hand
         hand = PR2Hand(gui=False, endpoint_m=config.get("endpoint_m", config.get("r_min")))
+    elif gripper == "LEAP":
+        from leap_gripper import LeapHand
+        hand = LeapHand(gui=False)
+        # The collector records an absolute URDF path on the collecting machine.
+        urdf = str(config.get("gripper", "")).replace("\\", "/")
+        if Path(urdf).parts[-2:] != ("leap_hand", "robot.urdf"):
+            raise ValueError("Expected the LEAP hand URDF.")
+        config["gripper"] = "leap_hand/robot.urdf"
+        (folder / "config.json").write_text(json.dumps(config, indent=2) + "\n")
     else:
         from wsg_gripper_v2 import WSGHand
         hand = WSGHand()
-    expected = {"gripper": hand.urdf_path, "dt": hand.dt, "r_min": hand.R_MIN,
+    gripper_path = artifact_key(hand.urdf_path) if gripper == "LEAP" else hand.urdf_path
+    expected = {"gripper": gripper_path, "dt": hand.dt, "r_min": hand.R_MIN,
                 "r_max": hand.R_MAX, "lift_height": hand.LIFT_H, "min_lift": hand.min_lift,
                 "hold_seconds": hand.hold_seconds, "slip_tolerance": hand.slip_tolerance,
                 "rotation_tolerance": hand.rotation_tolerance, "position_units": "meters",
@@ -101,6 +121,10 @@ def _register_batch(source: Path, folder: Path) -> Path:
     assets = ["version1_gripper", collector]
     if gripper == "WSG-50":
         assets.extend(["wsg_gripper.py", "leap_gripper.py", "grasp_cylinder.urdf"])
+    elif gripper == "LEAP":
+        assets.append("grasp_cylinder.urdf")
+        assets.extend(artifact_key(path) for path in sorted((ROOT / "leap_hand").iterdir())
+                      if path.suffix.lower() in {".urdf", ".stl"})
     cohort = folder / "cohort_manifest.json"
     cohort.write_text(json.dumps({
         "pairing": pairing, "completed_trials": len(completed), "class_counts": counts,
@@ -111,6 +135,20 @@ def _register_batch(source: Path, folder: Path) -> Path:
     return cohort
 
 
+def _prepare_batch(cohort: Path, dataset: Path) -> tuple:
+    """Apply the same pairing-specific balance policy in the API and benchmark."""
+    batch = json.loads(cohort.read_text())
+    counts = batch["class_counts"]
+    per_class = PER_CLASS[batch["pairing"]]
+    if min(counts.values()) < per_class:
+        missing = {key: max(0, per_class - n) for key, n in counts.items()}
+        raise ValueError(f"Need {per_class} per class. Missing successes: {missing['1']}, "
+                         f"missing failures: {missing['0']}.")
+    return prepare_dataset(
+        cohort, dataset, per_class=per_class, unique_poses=batch["pairing"] == LEAP_PAIR
+    )
+
+
 def prepare_training_data(raw_data_id: str) -> dict:
     """Validate one simulation batch and return a balanced dataset ID for training."""
     source = _output_directory(raw_data_id)
@@ -118,14 +156,8 @@ def prepare_training_data(raw_data_id: str) -> dict:
     folder.mkdir(parents=True)
     try:
         cohort = _register_batch(source, folder)
-        counts = json.loads(cohort.read_text())["class_counts"]
-        per_class = 120
-        if min(counts.values()) < per_class:
-            missing = {key: max(0, per_class - n) for key, n in counts.items()}
-            raise ValueError(f"Need {per_class} per class. Missing successes: {missing['1']}, "
-                             f"missing failures: {missing['0']}.")
         dataset = folder / "balanced"
-        _, _, info = prepare_dataset(cohort, dataset, per_class=per_class)
+        _, _, info = _prepare_batch(cohort, dataset)
         return {"dataset_id": dataset.relative_to(OUTPUT).as_posix(),
                 "pairing": info["pairing"], "source_rows": info["source_rows"],
                 "selected_rows": info["selected_rows"], "class_counts": info["class_counts"]}
@@ -151,6 +183,11 @@ def train_model(dataset_id: str, model_id: str) -> dict:
     if model_id not in MODELS:
         raise ValueError(f"Unknown model: {model_id}")
     X, y, provenance, manifest, fingerprints = load_development(directory)
+    pairing = manifest["pairing"]
+    if model_id not in {option["model_id"] for option in list_models(pairing)}:
+        raise ValueError(f"Model {model_id} is unavailable for {pairing}.")
+    if pairing == LEAP_PAIR and not y.value_counts().eq(PER_CLASS[pairing]).all():
+        raise ValueError("LEAP requires 1,000 samples per class. Prepare a new batch.")
     # Existing prepared datasets identify the cohort through hashed JSON sources.
     cohorts = []
     for name in manifest["source_hashes"]:
@@ -168,7 +205,11 @@ def train_model(dataset_id: str, model_id: str) -> dict:
     _, ranking, _, _ = compare_candidates(
         train_X, train_y, provenance.iloc[train], **search)
     candidate = ranking.iloc[0].candidate
-    estimator = candidates(**search)[candidate].fit(train_X, train_y)
+    estimator = candidates(**search)[candidate]
+    if model_id == "svm":
+        # Only the final estimator needs calibrated probabilities for run_test.
+        estimator.set_params(classifier__probability=True)
+    estimator.fit(train_X, train_y)
     scores = evaluate(y.iloc[held], estimator.predict(X.iloc[held]))
     run_id = uuid4().hex
     run = RUNS / run_id

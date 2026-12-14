@@ -5,12 +5,15 @@ Use a fresh output directory each time. The GUI prototype is separate from these
 
 | Study | Entry point or command |
 | --- | --- |
-| Current six-model comparison | `python -m experiments.benchmark_models --current --output output/integration_recheck` |
+| Current six-model comparison | `python -m experiments.benchmark_models --current --output output/integration_v2_recheck` |
 | Cuboid comparison | `python -m experiments.run_pr2_cuboid --output output/cuboid_recheck` |
 | Target offsets (historical WSG-50) | `python -m experiments.evaluate_wsg_offsets --output output/offsets_recheck` |
 | LEAP angle and geometry studies | [Commands and findings](../docs/ML_EXPERIMENT_REPORT.md#leap-angle-encoding-follow-up) |
 
-Omit `--pair` to run both pairs, or select `pr2` (cube) or `wsg` (cylinder).
+Omit `--pair` to run PR2/cube and LEAP/cylinder. With `--current`, collect
+500 PR2 and 2,600 LEAP trials before balancing. Omit `--current` to use
+the bundled prepared datasets and rerun training and independent testing.
+Use a new output folder for each command.
 Each selected pair runs three classifiers on the same 100 independent trials.
 The terminal summary shows the selected model settings, sample counts, test
 seed and prediction accuracies. Physical grasp success counts stable lifts
@@ -19,10 +22,10 @@ inside the requested output directory.
 
 ```bash
 python -m experiments.benchmark_models --current --pair pr2 --output output/pr2_recheck
-python -m experiments.benchmark_models --current --pair wsg --output output/wsg_recheck
+python -m experiments.benchmark_models --current --pair leap --output output/leap_pair_recheck
 ```
 
-The benchmark without `--current` trains today's models on archived datasets.
+The current [results](../output/integration_v2/comparison.csv) keep the original PR2 reference.
 Historical model files can require their original Python import paths.
 Keep the root-level compatibility modules and frozen data in place.
 
@@ -99,7 +102,11 @@ workflow above can run without reproducing these experiments.
 
 ## WSG-50 and cylinder
 
-Run the default cylinder experiment in a fresh directory. It collects 700 valid
+WSG-50 is an explicit historical option. Reproduce the 1 N benchmark with
+`python -m experiments.benchmark_models --current --pair wsg --output output/wsg_recheck`.
+Without `--current`, `--pair wsg` uses the earlier 1.5 N dataset.
+
+Run the archived cylinder experiment in a fresh directory. It collects 700 valid
 grasps, balances the dataset, trains and validates a classifier, then runs 30
 independent tests. The second command tests the historical 1.5 N reference model across
 nine force and mass settings.

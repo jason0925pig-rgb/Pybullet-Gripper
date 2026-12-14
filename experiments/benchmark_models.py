@@ -1,19 +1,26 @@
 """Compare all GUI classifiers on paired, independently simulated grasps."""
 
 import argparse
+import json
 import shutil
 from pathlib import Path
 
 import pandas as pd
 
-from ml_api import OUTPUT, RUNS, _register_batch, list_models, train_model
+from ml_api import (
+    OUTPUT, RUNS, _prepare_batch, _register_batch, list_models, train_model,
+)
 from ml_training import evaluate, make_split
-from prepare_dataset import load_development, prepare_dataset
+from prepare_dataset import load_development
 from run_independent_test import load_frozen_model, run_test
+
+
+DEFAULT_PAIRS = ("pr2", "leap")
 
 
 def benchmark(dataset, seed, folder):
     source = OUTPUT / dataset
+    folder.mkdir(parents=True, exist_ok=True)
     cohort = source / "cohort_manifest.json"
     X, y, provenance, manifest, _ = load_development(source / "balanced")
     _, held = make_split(y, provenance)
@@ -26,10 +33,10 @@ def benchmark(dataset, seed, folder):
         split = provenance.assign(success=y)
         split["split"] = "training"
         split.loc[held, "split"] = "validation"
-        split.to_csv(source / "split.csv", index=False)
+        split.to_csv(folder / "split.csv", index=False)
     runs = []
     models = []
-    for option in list_models():
+    for option in list_models(manifest["pairing"]):
         model_id = option["model_id"]
         result = train_model(f"{dataset}/balanced", model_id)
         directory = folder / model_id
@@ -54,22 +61,32 @@ def benchmark(dataset, seed, folder):
 
 def benchmark_current(output, pair=None):
     """Collect fresh versioned batches or finish a previously collected raw pair."""
+    from leap_gripper import LeapHand
     from pr2_gripper import PR2Hand
     from wsg_gripper_v2 import WSGHand
 
+    selected = DEFAULT_PAIRS if pair is None else (pair,)
     results = []
     for name, hand, count, seed in [
-        ("pr2", PR2Hand, 500, 14201), ("wsg", WSGHand, 700, 14202)
+        ("pr2", PR2Hand, 500, 14201),
+        ("leap", LeapHand, 2600, 51001),
+        ("wsg", WSGHand, 700, 14202),
     ]:
-        if pair is not None and name != pair:
+        if name not in selected:
             continue
         raw = output / f"{name}_raw"
         if not raw.exists():
             hand(gui=False, seed=seed).run_demo(count, raw)
+        config = json.loads((raw / "config.json").read_text())
+        if config.get("seed") != seed or config.get("n_samples") != count:
+            raise ValueError(f"Unexpected collection seed or sample count in {raw}.")
         source = output / name
         source.mkdir()
         cohort = _register_batch(raw, source)
-        prepare_dataset(cohort, source / "balanced", per_class=120)
+        expected = f"{hand.GRIPPER_NAME}/{Path(hand.OBJECT_URDF).stem}"
+        if json.loads(cohort.read_text())["pairing"] != expected:
+            raise ValueError(f"Expected {expected} in {raw}.")
+        _prepare_batch(cohort, source / "balanced")
         dataset = source.relative_to(OUTPUT).as_posix()
         results.extend(benchmark(dataset, seed + 10, source))
     return results
@@ -99,10 +116,11 @@ def print_summary(results: pd.DataFrame) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--current", action="store_true", help="Collect fresh data for the selected pairs")
+    parser.add_argument("--current", action="store_true",
+                        help="Collect fresh data instead of using the bundled datasets")
     parser.add_argument(
-        "--pair", choices=("pr2", "wsg"),
-        help="Limit the benchmark to PR2/cube or WSG-50/cylinder (default: both)",
+        "--pair", choices=("pr2", "leap", "wsg"),
+        help="Default: PR2 and LEAP. Select wsg explicitly for the archived pairing.",
     )
     args = parser.parse_args()
     output = args.output.resolve()
@@ -113,12 +131,15 @@ if __name__ == "__main__":
         results = benchmark_current(output, args.pair)
     else:
         results = []
+        selected = DEFAULT_PAIRS if args.pair is None else (args.pair,)
         for name, dataset, seed in [
-            ("pr2", "pr2_cube_v2", 14021), ("wsg", "wsg50_cylinder_v1", 14022)
+            ("pr2", "integration_v1/pr2", 14211),
+            ("leap", "integration_v2/leap", 51011),
+            ("wsg", "wsg50_cylinder_v1", 14022),
         ]:
-            if args.pair is not None and name != args.pair:
+            if name not in selected:
                 continue
-            results.extend(benchmark(dataset, seed, output / dataset))
+            results.extend(benchmark(dataset, seed, output / name))
     comparison = pd.DataFrame(results)
     csv_path = output / "comparison.csv"
     comparison.to_csv(csv_path, index=False)

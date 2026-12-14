@@ -54,6 +54,21 @@ class PreparationTests(unittest.TestCase):
         self.assertEqual(len(set(a)), 16)
         self.assertEqual(frame.iloc[a].success.value_counts().to_dict(), {0: 8, 1: 8})
 
+    def test_balance_after_deduplication_keeps_source_rows(self):
+        records = self.frame([[0, 0, 0], [0, 0, 0], [1, 0, 0], [2, 0, 0], [3, 0, 0]])
+        records["success"] = [0, 0, 0, 1, 1]
+        records["run_id"] = "example"
+        records["attempt_id"] = records["training_row_number"] = np.arange(1, 6)
+        cohort = (records, {}, "LEAP/grasp_cylinder")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            prepare, "load_cohort", return_value=cohort
+        ), contextlib.redirect_stdout(io.StringIO()):
+            _, provenance, _ = prepare.prepare_dataset(
+                "example", Path(tmp) / "balanced", per_class=2, unique_poses=True
+            )
+        self.assertTrue(provenance.pose_group_id.is_unique)
+        self.assertEqual(set(provenance.source_cohort_row), {1, 3, 4, 5})
+
     def test_not_enough_real_samples_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "Not enough"):
             prepare.balanced_indices(pd.DataFrame({"success": [0, 1]}), 2, 42)

@@ -7,8 +7,8 @@ in order in the same session from the repository root.
 
 ## Simulation handoff
 
-Use `PR2Hand` from `pr2_gripper` for the cube or `WSGHand` from
-`wsg_gripper_v2` for the cylinder. Call `run_demo(n_samples=..., output_dir=...)`
+Use `PR2Hand` from `pr2_gripper` for the cube or `LeapHand` from
+`leap_gripper` for the cylinder. Call `run_demo(n_samples=..., output_dir=...)`
 with a fresh folder under `output/` and record the seed. Wait for the call to
 return before passing the folder ID (relative to `output/`) to ML.
 
@@ -18,22 +18,33 @@ return before passing the folder ID (relative to `output/`) to ML.
   `x,y,z,roll,pitch,yaw,success`. Measure the gripper relative to the object
   after approach settling and before closure (meters and radians). Only the
   last column comes from the lift test.
-- The bundled PR2 and WSG batches contain 500 and 700 completed grasps,
-  respectively. A fresh batch needs at least 120 of each label. If short,
-  show the reported counts and collect a larger batch with a new seed.
+- PR2 requires 120 samples per label. LEAP requires 1,000 per label after
+  taking the first row in each near-pose group. If short, collect a larger
+  batch. The two reference runs used 500 and 2,600 valid trials respectively.
+  These counts do not guarantee a balanced sample for every seed.
 
 ## Controller workflow
 
-The example uses the bundled WSG batch. To skip preparation, pass
-`integration_v1/pr2/balanced` or `integration_v1/wsg/balanced` to `train_model`.
+Populate the selector using the returned pairing, including when reopening
+a dataset with `get_dataset_details()`. Calling `list_models()` without a pairing
+keeps the original PR2 choices for older callers.
+
+| Pairing | Prepared dataset ID | Model IDs |
+| --- | --- | --- |
+| `PR2/cube_small` | `integration_v1/pr2/balanced` | `logistic_regression`, `decision_tree`, `random_forest` |
+| `LEAP/grasp_cylinder` | `integration_v2/leap/balanced` | `decision_tree`, `random_forest`, `svm` |
+
+The example prepares the bundled LEAP batch. For a faster start use the
+prepared dataset ID above directly in `train_model`. Archived WSG-50 runs
+remain accessible with their original pairing and model IDs.
 
 ```python
 from ml_api import list_models, prepare_training_data, train_model, test_model
 
-options = list_models()
+prepared = prepare_training_data("integration_v2/leap")
+options = list_models(prepared["pairing"])
 model_ids = {option["display_name"]: option["model_id"] for option in options}
-prepared = prepare_training_data("integration_v1/wsg")
-training = train_model(prepared["dataset_id"], model_ids["Random Forest"])
+training = train_model(prepared["dataset_id"], model_ids["RBF SVM"])
 print(f"Validation accuracy: {training['validation_accuracy']:.1%}")
 
 model_run_id = training["model_run_id"]
@@ -45,8 +56,8 @@ for trial in testing["trials"]:
 
 | GUI action | Pass | Use the return value |
 | --- | --- | --- |
-| Populate the model selector | Call `list_models()` with no arguments. | Each option has a `display_name` to show and a `model_id` to pass to training. |
-| Prepare | Pass one raw batch ID relative to `output/`. | Use `dataset_id` for training. Show `pairing`, `source_rows`, `selected_rows` and `class_counts`. The current experiment samples 120 successes and 120 failures. Display the `ValueError` message if either class is short. |
+| Populate the model selector | Pass the dataset pairing to `list_models(pairing)`. | Each option has a `display_name` to show and a `model_id` to pass to training. |
+| Prepare | Pass one raw batch ID relative to `output/`. | Use `dataset_id` for training. Show `pairing`, `source_rows`, `selected_rows` and `class_counts`. Display the `ValueError` message if either class is short. |
 | Train | Pass the prepared dataset directory relative to `output/` and the selected `model_id`. | The dictionary contains `model_run_id`, `dataset_id`, `model_id`, the selected `candidate`, gripper/object `pairing`, row counts (`training_rows`, `validation_rows`) and scores (`cv_accuracy`, `validation_accuracy`). |
 | Test | Pass the saved `model_run_id` and an integer `n_trials` of at least 10. | The dictionary contains `model_run_id`, test `seed`, result directory `output`, overall prediction `accuracy` and one entry per valid grasp in `trials`. Labels are 0 for failure and 1 for success. |
 

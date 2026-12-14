@@ -5,7 +5,7 @@
 | Pair | Entry point | Required implementation files |
 | --- | --- | --- |
 | PR2 / cube | `pr2_gripper.PR2Hand` | `version1_gripper` (no extension) |
-| WSG-50 / cylinder | `wsg_gripper_v2.WSGHand` | `wsg_gripper.py`, `leap_gripper.py`, `version1_gripper`, `grasp_cylinder.urdf` |
+| LEAP / cylinder | `leap_gripper.LeapHand` | `version1_gripper`, `leap_hand/`, `grasp_cylinder.urdf` |
 
 The ML collectors load the extensionless `version1_gripper` by path.
 Keep it separate from `version1_gripper.py`. That Python file and
@@ -115,9 +115,25 @@ slip and later dropping using controlled observations; a real DIRECT world check
 relative transforms in a rotated reference frame, bounded rejection, and error
 records/connection cleanup. Run the collector itself for an end-to-end physics check.
 
-## WSG-50 and cylinder
+## LEAP and cylinder
 
-The default cylinder collector is `WSGHand` in `wsg_gripper_v2.py`. It uses
+```bash
+python leap_gripper.py --direct --samples 2600 --seed 51001 --output output/leap_data_recheck
+```
+
+Pass `leap_data_recheck` to `prepare_training_data` after collection finishes.
+The hand approaches from a radius of 0.10–0.25 m with its tool center
+targeting the cylinder center. Reject initial collisions and targets where
+the open hand intersects the floor. After settling, record the six relative
+pose values, close for 2 seconds, lift by 0.15 m and evaluate the 3.1 s hold.
+
+Use one representative per near-pose group (1 mm, 1 degree) before sampling
+1,000 successes and 1,000 failures. The test set retains the natural class ratio.
+This protocol uses the standalone LEAP collector, without a KUKA reachability filter.
+
+## Archived WSG-50 and cylinder
+
+The archived cylinder collector is `WSGHand` in `wsg_gripper_v2.py`. It uses
 PyBullet's `gripper/wsg50_one_motor_gripper_new_free_base.sdf`, drives sliders
 4 and 6 directly with a 1.0 N limit each, and targets a tool center 0.24 m
 along local +Z. The cylinder is 60 mm in diameter, 80 mm tall and 144 g.

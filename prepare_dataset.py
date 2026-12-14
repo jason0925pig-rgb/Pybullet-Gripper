@@ -183,13 +183,17 @@ def balanced_indices(records, per_class, seed):
 
 
 def prepare_dataset(manifest_path, output_dir, per_class=120, seed=20261124,
-                    position_tolerance=0.001, angle_tolerance=np.pi / 180, root=ROOT):
+                    position_tolerance=0.001, angle_tolerance=np.pi / 180, root=ROOT, *, unique_poses=False):
     records, fingerprints, pairing = load_cohort(manifest_path, root)
     records["source_cohort_row"] = np.arange(1, len(records) + 1)
     groups, pairs = pose_groups(records, position_tolerance, angle_tolerance)
     records["pose_group_id"] = groups
-    indices = balanced_indices(records, per_class, seed)
-    chosen = records.iloc[indices].reset_index(drop=True)
+    # Select one representative per pose group before balancing larger LEAP runs.
+    pool = records
+    if unique_poses:
+        pool = records.drop_duplicates("pose_group_id")
+    indices = balanced_indices(pool, per_class, seed)
+    chosen = pool.iloc[indices].reset_index(drop=True)
     dataset = chosen[COLUMNS].copy()
     provenance = chosen[["run_id", "attempt_id", "training_row_number",
                          "source_cohort_row", "pose_group_id"]].copy()
@@ -219,6 +223,8 @@ def prepare_dataset(manifest_path, output_dir, per_class=120, seed=20261124,
                 "output_hashes": {name: sha256(output / name) for name in [
                     "development.csv", "provenance.csv", "source_inventory.csv", "near_pose_pairs.csv"]},
                 "model_trained": False, "independent_test_created": False}
+    if unique_poses:
+        metadata["selection_rule"] = "first row per pose group before balancing"
     (output / "dataset_manifest.json").write_text(json.dumps(metadata, indent=2) + "\n")
     print(json.dumps({k: v for k, v in metadata.items() if k not in {
         "source_hashes", "output_hashes"}}, indent=2))
