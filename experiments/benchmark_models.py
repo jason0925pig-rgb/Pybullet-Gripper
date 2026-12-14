@@ -52,7 +52,7 @@ def benchmark(dataset, seed, folder):
     return runs
 
 
-def benchmark_current(output):
+def benchmark_current(output, pair=None):
     """Collect fresh versioned batches or finish a previously collected raw pair."""
     from pr2_gripper import PR2Hand
     from wsg_gripper_v2 import WSGHand
@@ -61,6 +61,8 @@ def benchmark_current(output):
     for name, hand, count, seed in [
         ("pr2", PR2Hand, 500, 14201), ("wsg", WSGHand, 700, 14202)
     ]:
+        if pair is not None and name != pair:
+            continue
         raw = output / f"{name}_raw"
         if not raw.exists():
             hand(gui=False, seed=seed).run_demo(count, raw)
@@ -73,19 +75,52 @@ def benchmark_current(output):
     return results
 
 
+def print_summary(results: pd.DataFrame) -> None:
+    """Report prediction accuracy and the shared physical outcomes separately."""
+    columns = {
+        "candidate": "Selected model",
+        "cv_accuracy": "5-fold CV",
+        "validation_accuracy": "Validation",
+        "test_accuracy": "Test",
+    }
+    formats = {label: "{:.2%}".format for key, label in columns.items() if key != "candidate"}
+    for pairing, group in results.groupby("pairing", sort=False):
+        first = group.iloc[0]
+        total = sum(first[key] for key in ("test_tn", "test_fp", "test_fn", "test_tp"))
+        successes = first["actual_successes"]
+        print(f"\n{pairing} | Prediction accuracy")
+        print(f"Training: {first['training_rows']} | Validation: {first['validation_rows']} "
+              f"| Independent test: {total} | Seed: {first['test_seed']}")
+        table = group[list(columns)].rename(columns=columns)
+        print(table.to_string(index=False, formatters=formats))
+        print(f"Physical grasp success: {successes}/{total} ({successes / total:.2%})")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--current", action="store_true", help="Collect both current configurations")
+    parser.add_argument("--current", action="store_true", help="Collect fresh data for the selected pairs")
+    parser.add_argument(
+        "--pair", choices=("pr2", "wsg"),
+        help="Limit the benchmark to PR2/cube or WSG-50/cylinder (default: both)",
+    )
     args = parser.parse_args()
     output = args.output.resolve()
     if args.current and not output.is_relative_to(OUTPUT):
         parser.error("--current requires a fresh directory under output/")
     output.mkdir(parents=True)
     if args.current:
-        results = benchmark_current(output)
+        results = benchmark_current(output, args.pair)
     else:
         results = []
-        for dataset, seed in [("pr2_cube_v2", 14021), ("wsg50_cylinder_v1", 14022)]:
+        for name, dataset, seed in [
+            ("pr2", "pr2_cube_v2", 14021), ("wsg", "wsg50_cylinder_v1", 14022)
+        ]:
+            if args.pair is not None and name != args.pair:
+                continue
             results.extend(benchmark(dataset, seed, output / dataset))
-    pd.DataFrame(results).to_csv(output / "comparison.csv", index=False)
+    comparison = pd.DataFrame(results)
+    csv_path = output / "comparison.csv"
+    comparison.to_csv(csv_path, index=False)
+    print_summary(comparison)
+    print(f"\nFull results: {csv_path}")

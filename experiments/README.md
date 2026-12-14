@@ -10,6 +10,18 @@ Use a fresh output directory each time. The GUI prototype is separate from these
 | Target offsets (historical WSG-50) | `python -m experiments.evaluate_wsg_offsets --output output/offsets_recheck` |
 | LEAP angle and geometry studies | [Commands and findings](../docs/ML_EXPERIMENT_REPORT.md#leap-angle-encoding-follow-up) |
 
+Omit `--pair` to run both pairs, or select `pr2` (cube) or `wsg` (cylinder).
+Each selected pair runs three classifiers on the same 100 independent trials.
+The terminal summary shows the selected model settings, sample counts, test
+seed and prediction accuracies. Physical grasp success counts stable lifts
+across the shared test trials. Full metrics are saved in `comparison.csv`
+inside the requested output directory.
+
+```bash
+python -m experiments.benchmark_models --current --pair pr2 --output output/pr2_recheck
+python -m experiments.benchmark_models --current --pair wsg --output output/wsg_recheck
+```
+
 The benchmark without `--current` trains today's models on archived datasets.
 Historical model files can require their original Python import paths.
 Keep the root-level compatibility modules and frozen data in place.
