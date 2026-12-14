@@ -1,7 +1,6 @@
 """Record the existing collector in DIRECT mode without opening a GUI."""
 
 import argparse
-import runpy
 import time
 from pathlib import Path
 
@@ -9,9 +8,7 @@ import numpy as np
 import pybullet as p
 from PIL import Image, ImageDraw
 
-
-ROOT = Path(__file__).resolve().parent
-PR2Hand = runpy.run_path(str(ROOT / "version1_gripper"))["PR2Hand"]
+from pr2_gripper import PR2Hand, ROOT
 
 
 class RecordedHand(PR2Hand):

@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<robot name="pr2_cuboid">
+  <link name="baseLink">
+    <contact>
+      <lateral_friction value="1.0"/>
+      <inertia_scaling value="3.0"/>
+    </contact>
+    <inertial>
+      <mass value="0.1"/>
+      <inertia ixx="0.000034166667" iyy="0.000053385417" izz="0.000045885417" ixy="0" ixz="0" iyz="0"/>
+    </inertial>
+    <visual><geometry><box size="0.0625 0.04 0.05"/></geometry></visual>
+    <collision><geometry><box size="0.0625 0.04 0.05"/></geometry></collision>
+  </link>
+</robot>

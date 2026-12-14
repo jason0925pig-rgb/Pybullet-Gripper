@@ -2,7 +2,6 @@
 
 import argparse
 import json
-import runpy
 from pathlib import Path
 from typing import Iterable, Union
 
@@ -13,13 +12,22 @@ import pybullet as p
 
 from artifact_paths import artifact_key
 from prepare_dataset import load_cohort
+from pr2_gripper import PR2Hand
 from train_baseline import FEATURE_COLUMNS, ROOT, evaluate, sha256
 
 COLLECTOR_PATH = ROOT / "version1_gripper"
 DEFAULT_SEARCH_DIR = ROOT / "output/cv_pr2_cube_v1_seed42"
 DEFAULT_COHORT = ROOT / "output/dev_pr2_cube_v1_manifest.json"
 DEVELOPMENT_SEEDS = {42, 1001, 1002, 1003, 1004}
-PR2Hand = runpy.run_path(str(COLLECTOR_PATH))["PR2Hand"]
+
+
+class PR2CuboidHand(PR2Hand):
+    """Use the equal-volume cuboid with the original PR2 motion and height."""
+
+    OBJECT_URDF = str(ROOT / "pr2_cuboid.urdf")
+
+    def __init__(self, *args, endpoint_m=0.33, **kwargs):
+        super().__init__(*args, endpoint_m=endpoint_m, **kwargs)
 
 
 def load_frozen_model(
@@ -107,11 +115,19 @@ def run_test(
     if pairing == "PR2/cube_small":
         collector = PR2Hand
         collector_path = COLLECTOR_PATH
+    elif pairing == "PR2/pr2_cuboid":
+        collector = PR2CuboidHand
+        collector_path = COLLECTOR_PATH
     elif pairing == "LEAP/grasp_cylinder":
         from leap_gripper import LeapHand
 
         collector = LeapHand
         collector_path = ROOT / "leap_gripper.py"
+    elif pairing == "WSG-50/grasp_cylinder":
+        from wsg_gripper import WSGHand
+
+        collector = WSGHand
+        collector_path = ROOT / "wsg_gripper.py"
     else:
         raise ValueError(f"Unsupported test pairing: {pairing}")
     configs = [
@@ -138,6 +154,19 @@ def run_test(
     columns = {name: ("prediction", "success_probability") if name == primary else
                (f"{name}_prediction", f"{name}_success_probability") for name in models}
     reference_config = configs[0]
+    if pairing == "WSG-50/grasp_cylinder" and "wsg_protocol" in reference_config:
+        from wsg_gripper_v2 import WSGHand as VerifiedWSGHand
+
+        if any(reference_config.get(k) != v for k, v in VerifiedWSGHand.settings().items()):
+            raise ValueError("Incompatible WSG-50 collection settings.")
+        collector = VerifiedWSGHand
+        collector_path = ROOT / "wsg_gripper_v2.py"
+    options = {}
+    if pairing.startswith("PR2/"):
+        # Historical PR2 collectors used the inner sampling radius as the endpoint.
+        options["endpoint_m"] = reference_config.get("endpoint_m", reference_config.get("r_min", 0.33))
+        if "endpoint_m" in reference_config:
+            collector_path = ROOT / "pr2_gripper.py"
     output = Path(output_dir)
     output.mkdir(parents=True, exist_ok=False)
     protocol = {"role": "independent_new_pose_simulation_test", "seed": seed,
@@ -151,11 +180,11 @@ def run_test(
                 "collector_sha256": sha256(collector_path),
                 "training_reference_config": reference_config,
                 "config_note": "same physical/sampling/measurement/label defaults; new seed and count"}
-    if pairing == "LEAP/grasp_cylinder":
+    if pairing != "PR2/cube_small":
         protocol["pairing"] = pairing
     (output / "test_protocol.json").write_text(json.dumps(protocol, indent=2) + "\n")
     records, attempts = [], []
-    hand = collector(gui=False, seed=seed)
+    hand = collector(gui=False, seed=seed, **options)
     with (output / "events.jsonl").open("w") as events:
         def log(event):
             events.write(json.dumps(event) + "\n")
@@ -238,13 +267,18 @@ def run_test(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=ROOT / "output/independent_pr2_cube_v1_seed9001")
+    parser.add_argument("--output", type=Path, default=ROOT / "output/pr2_cube_v2_test")
     parser.add_argument("--samples", type=int, default=10)
     parser.add_argument("--seed", type=int, default=9001)
-    parser.add_argument("--search", type=Path, default=DEFAULT_SEARCH_DIR)
+    parser.add_argument("--search", type=Path)
     parser.add_argument("--compare", type=Path, action="append", default=[])
-    parser.add_argument("--cohort", type=Path, default=DEFAULT_COHORT)
+    parser.add_argument("--cohort", type=Path)
     parser.add_argument("--max-attempts", type=int, default=200)
     args = parser.parse_args()
-    run_test(args.output, args.samples, args.seed, args.max_attempts, search_dir=args.search,
-             comparison_dirs=args.compare, cohort_manifest=args.cohort)
+    if args.search is None and args.cohort is None and not args.compare:
+        current = ROOT / "output/pr2_cube_v2"
+        args.search = current / "sincos_forest_depth_2"
+        args.cohort = current / "cohort_manifest.json"
+    run_test(args.output, args.samples, args.seed, args.max_attempts,
+             search_dir=args.search or DEFAULT_SEARCH_DIR,
+             comparison_dirs=args.compare, cohort_manifest=args.cohort or DEFAULT_COHORT)
