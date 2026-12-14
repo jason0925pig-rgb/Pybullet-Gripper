@@ -31,13 +31,20 @@ class MLIntegrationMVCTests(unittest.TestCase):
         )
         return AppController(config=cfg)
 
-    def _seed_balanced_sqlite_records(self, ctrl: AppController, user: UserProfile, n_per_class: int = 20) -> None:
+    def _seed_balanced_sqlite_records(
+        self,
+        ctrl: AppController,
+        user: UserProfile,
+        n_per_class: int = 120,
+        gripper_type: str = "kuka_pr2",
+        object_type: str = "cube_small",
+    ) -> None:
         ctrl.local_db.upsert_user(user)
         run = SimulationRun(
             id=new_uuid(),
             user_id=user.id,
-            gripper_type="kuka_pr2",
-            object_type="cube_small",
+            gripper_type=gripper_type,
+            object_type=object_type,
             requested_samples=n_per_class * 2,
             collected_samples=n_per_class * 2,
             success_count=n_per_class,
@@ -55,8 +62,8 @@ class MLIntegrationMVCTests(unittest.TestCase):
                         id=new_uuid(),
                         run_id=run.id,
                         user_id=user.id,
-                        gripper_type="kuka_pr2",
-                        object_type="cube_small",
+                        gripper_type=gripper_type,
+                        object_type=object_type,
                         arm_base_index=i % 4,
                         arm_reachable=True,
                         x=float(rng.uniform(-0.15, 0.15)),
@@ -77,9 +84,19 @@ class MLIntegrationMVCTests(unittest.TestCase):
             ctrl = self._make_controller(tmp)
             u = UserProfile(id="u_short", email="short@ucl.ac.uk", display_name="Short", role="user")
             ctrl.session = AuthSession(user=u, offline=True)
-            self._seed_balanced_sqlite_records(ctrl, u, n_per_class=4)
+            self._seed_balanced_sqlite_records(ctrl, u, n_per_class=119)
 
-            with self.assertRaisesRegex(ValidationError, "at least 10 successful and 10 failed"):
+            datasets = ctrl.available_ml_datasets()
+            self.assertEqual(len(datasets), 4)
+            self.assertNotIn("sqlite:all", [k for k, _ in datasets])
+            with self.assertRaises(ValidationError):
+                ctrl.train_ml_model("sqlite:all", "random_forest")
+
+            summary = ctrl.get_ml_dataset_summary("sqlite:kuka_pr2:cube_small")
+            self.assertFalse(summary["ready"])
+            self.assertIn("Insufficient data", summary["message"])
+
+            with self.assertRaisesRegex(ValidationError, "120 successful and 120 failed"):
                 ctrl.train_ml_model("sqlite:kuka_pr2:cube_small", "random_forest")
 
     def test_train_all_families_and_test_pre_closure_and_worker_cli(self) -> None:
@@ -87,11 +104,13 @@ class MLIntegrationMVCTests(unittest.TestCase):
             ctrl = self._make_controller(tmp)
             u = UserProfile(id="u_ml", email="ml@ucl.ac.uk", display_name="MLUser", role="user")
             ctrl.session = AuthSession(user=u, offline=True)
-            self._seed_balanced_sqlite_records(ctrl, u, n_per_class=20)
+            self._seed_balanced_sqlite_records(
+                ctrl, u, n_per_class=120, gripper_type="kuka_pr2", object_type="cube_small"
+            )
 
             summary_info = ctrl.get_ml_dataset_summary("sqlite:kuka_pr2:cube_small")
             self.assertTrue(summary_info["ready"])
-            self.assertEqual(summary_info["total_rows"], 40)
+            self.assertEqual(summary_info["total_rows"], 240)
 
             trained_models = []
             for alg_id, _ in ctrl.available_ml_algorithms():
@@ -100,11 +119,11 @@ class MLIntegrationMVCTests(unittest.TestCase):
                 self.assertTrue(ctrl.has_local_ml_checkpoint(model))
                 self.assertIsNotNone(model.validation_accuracy)
                 trained_models.append(model)
-            self.assertEqual(len(ctrl.get_ml_models(scope="mine")), 3)
+            self.assertEqual(len(ctrl.get_ml_models(scope="mine")), 4)
 
-            # Direct unseen pre-closure test on Random Forest model
-            rf_model = trained_models[-1]
-            result, test_note = ctrl.test_ml_model(rf_model.id, n_trials=10)
+            # Direct unseen pre-closure test on RBF SVM model (verifies probability=True works)
+            svm_model = next(m for m in trained_models if m.algorithm == "svm")
+            result, test_note = ctrl.test_ml_model(svm_model.id, n_trials=10)
             self.assertIn("SQLite", test_note)
             self.assertEqual(len(result["trials"]), 10)
             self.assertTrue(0.0 <= result["accuracy"] <= 1.0)

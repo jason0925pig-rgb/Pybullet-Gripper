@@ -672,7 +672,7 @@ class MainWindow(QMainWindow):
         self.sim_total_val_lbl = QLabel("Total Grasps : 0")
         self.sim_succ_val_lbl = QLabel("Successful : 0")
         self.sim_fail_val_lbl = QLabel("Failed : 0")
-        self.sim_summary_lbl = QLabel("KUKA Reachable : 0 | Collisions Skipped : 0")
+        self.sim_summary_lbl = QLabel("KUKA Reachable : 0")
         for lbl in (self.sim_total_val_lbl, self.sim_succ_val_lbl, self.sim_fail_val_lbl):
             lbl.setStyleSheet("font-size: 10.5pt; border: none; background: transparent;")
             res_layout.addWidget(lbl)
@@ -712,11 +712,6 @@ class MainWindow(QMainWindow):
         self.sim_status_lbl.setWordWrap(True)
         self.sim_status_lbl.setStyleSheet("color: #374151; font-size: 9.5pt;")
         l_layout.addWidget(self.sim_status_lbl)
-
-        self.sim_replay_demo_btn = QPushButton("Show Representative Sample in 3D GUI")
-        self.sim_replay_demo_btn.setEnabled(False)
-        self.sim_replay_demo_btn.clicked.connect(self._replay_representative)
-        l_layout.addWidget(self.sim_replay_demo_btn)
         l_layout.addStretch()
 
         # Right 3D plot card
@@ -842,19 +837,24 @@ class MainWindow(QMainWindow):
         self.ml_dataset_combo = QComboBox()
         for ds_key, ds_label in self.controller.available_ml_datasets():
             self.ml_dataset_combo.addItem(ds_label, userData=ds_key)
-        self.ml_dataset_combo.currentIndexChanged.connect(self._on_ml_selection_changed)
+        self.ml_dataset_combo.currentIndexChanged.connect(self._on_ml_dataset_changed)
         t_form.addRow("Select dataset:", self.ml_dataset_combo)
 
         self.ml_algo_combo = QComboBox()
         for alg_id, alg_label in self.controller.available_ml_algorithms():
             self.ml_algo_combo.addItem(alg_label, userData=alg_id)
-        # Default to Random Forest cleanly
+        # Default to Random Forest for PR2; auto-highlights RBF SVM when a LEAP dataset is chosen.
         rf_idx = self.ml_algo_combo.findData("random_forest")
         if rf_idx >= 0:
             self.ml_algo_combo.setCurrentIndex(rf_idx)
         self.ml_algo_combo.currentIndexChanged.connect(self._on_ml_selection_changed)
         t_form.addRow("Select Model:", self.ml_algo_combo)
         t_layout.addLayout(t_form)
+
+        self.ml_algo_hint_lbl = QLabel("LEAP Hand includes RBF SVM; PR2 supports all 4 classifiers (>= 120 Success & >= 120 Failed required).")
+        self.ml_algo_hint_lbl.setWordWrap(True)
+        self.ml_algo_hint_lbl.setStyleSheet("color: #4b5563; font-size: 9pt; background: transparent;")
+        t_layout.addWidget(self.ml_algo_hint_lbl)
 
         self.ml_df_info_lbl = QLabel("Available samples: 0")
         self.ml_df_info_lbl.setWordWrap(True)
@@ -1060,50 +1060,35 @@ class MainWindow(QMainWindow):
         browser.setHtml(
             """
             <h3>GraspLab — Frequently Asked Questions</h3>
-            <p><b>Developers:</b> COMP0213 Group 10 · Model-View-Controller (MVC) PyQt6 Application</p>
-            <hr>
             <p><b>1. What is GraspLab?</b><br>
-            GraspLab is a robotic grasping simulation and data collection platform built in PyBullet
-            with PyQt6 and MVC architecture, supporting SQLite + Supabase cloud synchronization.</p>
+            GraspLab is a robotic grasp simulation and machine learning application. It allows users to generate grasp data, analyse grasp results, and train models to predict grasp success.</p>
 
-            <p><b>2. Which robot arm and grippers are supported?</b><br>
-            Both the <b>PR2 Parallel Gripper</b> and the <b>16-DoF LEAP Hand</b> are rigidly mounted onto
-            the 7-DoF <b>KUKA iiwa</b> arm flange (selectable as <i>KUKA + PR2</i> or <i>KUKA + LEAP</i>).</p>
+            <p><b>2. How do I run a simulation?</b><br>
+            Go to the Simulation page, select a gripper and an object, choose the number of grasp attempts, and click Start Simulation.</p>
 
-            <p><b>3. Which test objects are supported?</b><br>
-            Two standardized tabletop objects: <b>Cube</b> (<code>cube_small</code>) and
-            <b>Cylinder</b> (<code>grasp_cylinder</code>).</p>
+            <p><b>3. What is a 6D grasp pose?</b><br>
+            A 6D grasp pose describes the position (X, Y, Z) and orientation (Roll, Pitch, Yaw) of the gripper.</p>
 
-            <p><b>4. How is a grasp classified as Success (1) or Fail (0)?</b><br>
-            Following the rubric &gt;3s stability check, a grasp is labeled <b>1 (Success)</b> only if
-            the object is lifted ≥ 8 cm above the table, maintains gripper contact, avoids table contact,
-            and stays within slip (2 cm) and rotation (0.35 rad) tolerances for 3.1 seconds.</p>
+            <p><b>4. How is grasp success determined?</b><br>
+            A grasp is successful if the gripper lifts the object and holds it securely for more than 3 seconds. Successful grasps are labelled 1, and failed grasps are labelled 0.</p>
 
-            <p><b>5. How does headless collection + KUKA live 3D preview work?</b><br>
-            Batch runs execute headless using the team <code>demo_0</code> collector so the calibrated
-            success/failure balance is preserved. Each grasp pose is tested against 4 fixed KUKA base
-            mounts, tagged with reachability, and streamed to the live 3D KUKA preview window while running.</p>
+            <p><b>5. Where can I view simulation results?</b><br>
+            Open the Dataset page to view grasp records, including pose parameters and success or failure labels. You can filter the results.</p>
 
-            <p><b>6. How does SQLite + Supabase cloud sync work?</b><br>
-            Every simulation run writes immediately to local SQLite (<code>data/grasplab.db</code>) and
-            synchronizes with Supabase Postgres under Row Level Security across devices.</p>
+            <p><b>6. How do I train a machine learning model?</b><br>
+            Go to ML Training, select a dataset and an algorithm, then click Train Model.</p>
 
-            <p><b>7. Why does the Admin Console show only for certain accounts?</b><br>
-            Role-based access control restricts cross-user tables and audit logs to approved administrator
-            accounts while keeping regular users isolated to their own runs.</p>
+            <p><b>7. Which machine learning models are available?</b><br>
+            The interface includes Random Forest, SVM, and Logistic Regression as model options.</p>
 
-            <p><b>8. How do I inspect a saved grasp in 3D?</b><br>
-            Open <b>DataSet</b>, select any row, and click <b>Replay Selected in 3D PyBullet</b> to spawn
-            a dedicated KUKA + gripper 3D simulation window for that pose.</p>
+            <p><b>8. How do I test a trained model?</b><br>
+            Open the Testing tab, select a trained model and the number of test grasps, then click Test Model.</p>
 
-            <p><b>9. How does the ML Training &amp; Testing pipeline work?</b><br>
-            The <b>ML Training</b> page integrates scikit-learn Logistic Regression, Decision Tree, and
-            Random Forest classifiers with pose-group deduplicated 5-fold cross-validation, SQLite/Supabase
-            model persistence, and unseen PyBullet testing (>= 10 pre-closure predictions).</p>
+            <p><b>9. What does prediction accuracy mean?</b><br>
+            Prediction accuracy is the percentage of tested grasps for which the model prediction matches the actual simulation result.</p>
 
-            <p><b>10. Can I export plots and datasets?</b><br>
-            Yes — export the 3D quiver direction chart as PNG from <b>Simulation</b>, CSV datasets from
-            <b>DataSet</b>, and summary TXT reports from <b>Reports</b>.</p>
+            <p><b>10. How do I generate a report?</b><br>
+            Open Reports, choose a report type, and click Generate Report.</p>
             """
         )
         layout.addWidget(browser, stretch=1)
@@ -1178,12 +1163,11 @@ class MainWindow(QMainWindow):
 
         self.sim_start_btn.setEnabled(False)
         self.sim_cancel_btn.setEnabled(True)
-        self.sim_replay_demo_btn.setEnabled(False)
         self.sim_progress.setValue(0)
         self.sim_total_val_lbl.setText("Total Grasps : 0")
         self.sim_succ_val_lbl.setText("Successful : 0")
         self.sim_fail_val_lbl.setText("Failed : 0")
-        self.sim_summary_lbl.setText("KUKA Reachable : 0 | Collisions Skipped : 0")
+        self.sim_summary_lbl.setText("KUKA Reachable : 0")
         live_preview = self.sim_live_preview_chk.isChecked()
         self.sim_status_lbl.setText(
             "Starting headless collector + live 3D KUKA preview..."
@@ -1210,14 +1194,14 @@ class MainWindow(QMainWindow):
             self.sim_status_lbl.setText("Stopping after current trial...")
             self.sim_cancel_btn.setEnabled(False)
 
-    def _on_sim_progress(self, collected: int, target: int, successes: int, rejected: int, msg: str) -> None:
+    def _on_sim_progress(self, collected: int, target: int, successes: int, _rejected: int, msg: str) -> None:
         pct = int(round(collected * 100 / max(1, target)))
         self.sim_progress.setValue(pct)
         self.sim_status_lbl.setText(msg)
         self.sim_total_val_lbl.setText(f"Total Grasps : {collected} / {target}")
         self.sim_succ_val_lbl.setText(f"Successful : {successes}")
         self.sim_fail_val_lbl.setText(f"Failed : {collected - successes}")
-        self.sim_summary_lbl.setText(f"Collisions Skipped : {rejected}")
+        self.sim_summary_lbl.setText(f"Collecting valid grasps ({collected}/{target})...")
 
     def _on_sim_finished(self, run: SimulationRun, records: list[GraspRecord], persist_msg: str) -> None:
         self.sim_start_btn.setEnabled(True)
@@ -1230,12 +1214,8 @@ class MainWindow(QMainWindow):
         self.sim_total_val_lbl.setText(f"Total Grasps : {run.collected_samples}")
         self.sim_succ_val_lbl.setText(f"Successful : {run.success_count}")
         self.sim_fail_val_lbl.setText(f"Failed : {run.collected_samples - run.success_count}")
-        self.sim_summary_lbl.setText(
-            f"KUKA Reachable : {arm_reach_count}/{run.collected_samples} | "
-            f"Collisions Skipped : {run.rejected_count}"
-        )
+        self.sim_summary_lbl.setText(f"KUKA Reachable : {arm_reach_count}/{run.collected_samples}")
 
-        self.sim_replay_demo_btn.setEnabled(bool(records))
         self.save_plot_btn.setEnabled(bool(records))
         self.pose_canvas.plot_records(
             records,
@@ -1248,8 +1228,7 @@ class MainWindow(QMainWindow):
             self,
             "Simulation Complete",
             f"Collected {run.collected_samples} valid grasps "
-            f"({run.success_count} succeeded, {run.collected_samples - run.success_count} failed, "
-            f"{run.rejected_count} initial collisions skipped).\n"
+            f"({run.success_count} succeeded, {run.collected_samples - run.success_count} failed).\n"
             f"KUKA Arm Reachable: {arm_reach_count}/{run.collected_samples} poses.\n\n{persist_msg}",
         )
 
@@ -1292,17 +1271,6 @@ class MainWindow(QMainWindow):
             )
             self.refresh_dashboard()
             QMessageBox.warning(self, "Replay Error", f"Could not start 3D replay process: {exc}")
-
-    def _replay_representative(self) -> None:
-        if not self.last_run_records:
-            return
-        pick = (
-            next((r for r in self.last_run_records if r.arm_reachable and r.success == 1), None)
-            or next((r for r in self.last_run_records if r.arm_reachable), None)
-            or next((r for r in self.last_run_records if r.success == 1), None)
-            or self.last_run_records[0]
-        )
-        self._launch_replay_subprocess(pick)
 
     def refresh_dataset_table(self) -> None:
         res_text = self.ds_result_filter.currentText()
@@ -1384,13 +1352,29 @@ class MainWindow(QMainWindow):
         try:
             info = self.controller.get_ml_dataset_summary(ds_key)
         except Exception as exc:
+            self.ml_df_info_lbl.setStyleSheet("font-weight: 600; color: #b91c1c; background: transparent;")
             self.ml_df_info_lbl.setText(f"Dataset error: {exc}")
             return
+        color = "#15803d" if info["ready"] else "#b91c1c"
+        self.ml_df_info_lbl.setStyleSheet(f"font-weight: 600; color: {color}; background: transparent;")
         self.ml_df_info_lbl.setText(str(info["message"]))
         self.ml_samples_lbl.setText(
             f"Available Rows: {info['total_rows']} "
-            f"(Success={info['success_count']}, Failed={info['failure_count']})"
+            f"(Success={info['success_count']}, Failed={info['failure_count']}, "
+            f"Required>={info['required_per_class']} each)"
         )
+
+    def _on_ml_dataset_changed(self) -> None:
+        ds_key = str(self.ml_dataset_combo.currentData() or "")
+        recommended = "svm" if "kuka_leap" in ds_key else "random_forest"
+        rec_idx = self.ml_algo_combo.findData(recommended)
+        if rec_idx >= 0:
+            self.ml_algo_combo.blockSignals(True)
+            try:
+                self.ml_algo_combo.setCurrentIndex(rec_idx)
+            finally:
+                self.ml_algo_combo.blockSignals(False)
+        self._on_ml_selection_changed()
 
     def _on_ml_selection_changed(self) -> None:
         self._ml_job_seq += 1
@@ -1456,6 +1440,31 @@ class MainWindow(QMainWindow):
             return
         ds_key = str(self.ml_dataset_combo.currentData() or "sqlite:kuka_pr2:cube_small")
         alg_id = str(self.ml_algo_combo.currentData() or "random_forest")
+        try:
+            info = self.controller.get_ml_dataset_summary(ds_key)
+        except GraspLabError as exc:
+            QMessageBox.warning(self, "Dataset Error", str(exc))
+            return
+        if not info["ready"]:
+            req = int(info.get("required_per_class", 120))
+            msg = (
+                f"Not enough valid data to train a model for {info['pairing']}.\n\n"
+                f"Current valid samples: Success = {info['success_count']}, Failed = {info['failure_count']}.\n"
+                f"Requirement: at least {req} successful and {req} failed valid grasps."
+            )
+            self.controller.record_system_error(
+                "ML",
+                info["message"],
+                action="ml_training_failed",
+                extra={"dataset_key": ds_key, "algorithm_id": alg_id},
+            )
+            self.ml_status_lbl.setText(
+                f"Status: Insufficient data (Success={info['success_count']}/{req}, "
+                f"Failed={info['failure_count']}/{req})"
+            )
+            self.refresh_dashboard()
+            QMessageBox.warning(self, "Insufficient Training Data", msg)
+            return
         self._ml_job_seq += 1
         token = self._ml_job_seq
 

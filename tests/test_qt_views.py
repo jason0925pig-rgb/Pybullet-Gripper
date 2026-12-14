@@ -10,7 +10,7 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QMessageBox, QTextBrowser
 
 from src.controller.app_controller import AppController
 from src.model.entities import AuthSession, GraspRecord, SimulationRun, UserProfile, new_uuid
@@ -60,11 +60,53 @@ class QtViewsTests(unittest.TestCase):
             ]
             self.assertEqual(set(object_ids), {"cube_small", "grasp_cylinder"})
             self.assertEqual(user_win.ml_tabs.count(), 2)
+            dataset_keys = {
+                user_win.ml_dataset_combo.itemData(i)
+                for i in range(user_win.ml_dataset_combo.count())
+            }
+            self.assertEqual(
+                dataset_keys,
+                {
+                    "sqlite:kuka_pr2:cube_small",
+                    "sqlite:kuka_pr2:grasp_cylinder",
+                    "sqlite:kuka_leap:cube_small",
+                    "sqlite:kuka_leap:grasp_cylinder",
+                },
+            )
             algo_ids = {
                 user_win.ml_algo_combo.itemData(i)
                 for i in range(user_win.ml_algo_combo.count())
             }
-            self.assertEqual(algo_ids, {"logistic_regression", "decision_tree", "random_forest"})
+            self.assertEqual(algo_ids, {"logistic_regression", "decision_tree", "random_forest", "svm"})
+            leap_idx = user_win.ml_dataset_combo.findData("sqlite:kuka_leap:grasp_cylinder")
+            user_win.ml_dataset_combo.setCurrentIndex(leap_idx)
+            self.assertEqual(user_win.ml_algo_combo.currentData(), "svm")
+
+            # Verify removed Simulation widgets & labels
+            self.assertFalse(hasattr(user_win, "sim_replay_demo_btn"))
+            self.assertNotIn("Collisions Skipped", user_win.sim_summary_lbl.text())
+
+            # Clicking Train Model with < 120 samples per class prompts the user
+            warnings: list[tuple[str, str]] = []
+            orig_warn = QMessageBox.warning
+            QMessageBox.warning = lambda _p, title, text: warnings.append((title, text)) or QMessageBox.StandardButton.Ok  # type: ignore[method-assign]
+            try:
+                user_win._start_ml_training()
+            finally:
+                QMessageBox.warning = orig_warn  # type: ignore[method-assign]
+            self.assertEqual(len(warnings), 1)
+            self.assertIn("Insufficient", warnings[0][0])
+            self.assertIn("120", warnings[0][1])
+
+            # Verify original teammate Q&A 10 questions text verbatim
+            faq_browser = user_win.pages["faq"].findChild(QTextBrowser)
+            assert faq_browser is not None
+            faq_text = faq_browser.toPlainText()
+            self.assertIn("1. What is GraspLab?", faq_text)
+            self.assertIn("7. Which machine learning models are available?", faq_text)
+            self.assertIn("Random Forest, SVM, and Logistic Regression", faq_text)
+            self.assertIn("10. How do I generate a report?", faq_text)
+
             self.assertFalse(user_win.ml_test_btn.isEnabled())
             user_win.show_page("ml")
             user_win.show_page("reports")

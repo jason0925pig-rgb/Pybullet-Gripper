@@ -1,8 +1,7 @@
-"""Matplotlib 3D quiver visualization matching '3D Gripper Direction Visualization'."""
+"""Matplotlib 3D quiver visualization matching teammate Dylan_show_visualise.py."""
 
 from __future__ import annotations
 
-import math
 from pathlib import Path
 from typing import Iterable
 
@@ -11,35 +10,26 @@ import numpy as np
 from src.model.entities import GraspRecord
 
 
-def _approach_vector_from_rpy(roll: float, pitch: float, yaw: float, gripper_type: str) -> np.ndarray:
-    """Compute unit approach direction vector in world/object frame from Euler RPY."""
-    cr, sr = math.cos(roll), math.sin(roll)
-    cp, sp = math.cos(pitch), math.sin(pitch)
-    cy, sy = math.cos(yaw), math.sin(yaw)
+BOX_POS = np.array([0.0, 0.0, 0.025], dtype=np.float64)
+CYLINDER_POS = np.array([0.0, 0.0, 0.04], dtype=np.float64)
 
-    # Rotation matrix R = Rz(yaw) @ Ry(pitch) @ Rx(roll)
-    rx = np.array([[1.0, 0.0, 0.0], [0.0, cr, -sr], [0.0, sr, cr]], dtype=np.float64)
-    ry = np.array([[cp, 0.0, sp], [0.0, 1.0, 0.0], [-sp, 0.0, cp]], dtype=np.float64)
-    rz = np.array([[cy, -sy, 0.0], [sy, cy, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
-    rot = rz @ ry @ rx
 
-    if "leap" in gripper_type.lower():
-        local_dir = np.array([0.0, 0.0, -1.0], dtype=np.float64)
-    else:
-        local_dir = np.array([1.0, 0.0, 0.0], dtype=np.float64)
-    vec = rot @ local_dir
-    norm = float(np.linalg.norm(vec)) or 1.0
-    return vec / norm
+def _target_center_for_record(record: GraspRecord, *, use_world_target: bool) -> np.ndarray:
+    if not use_world_target:
+        return np.zeros(3, dtype=np.float64)
+    if "cylinder" in (record.object_type or "").lower():
+        return CYLINDER_POS
+    return BOX_POS
 
 
 def plot_grasp_directions_3d(
     ax,
     records: Iterable[GraspRecord],
     title: str = "3D Gripper Direction Visualization",
-    arrow_length: float = 0.08,
+    arrow_length: float = 0.15,
     use_approach_origin: bool = True,
 ) -> None:
-    """Render 3D green/red quiver arrows showing sampled gripper poses and directions."""
+    """Render 3D green/red quiver arrows pointing from gripper poses toward the target object."""
     items = list(records)
     ax.clear()
 
@@ -59,28 +49,27 @@ def plot_grasp_directions_3d(
         ax.set_title(title, fontsize=11)
         return
 
-    for label, color, name in ((1, "#008000", "Success"), (0, "#dc2626", "Failure")):
+    for label, color, name in ((1, "green", "Success"), (0, "red", "Failure")):
         subset = [r for r in items if int(r.success) == label]
         if not subset:
             continue
         xs, ys, zs, us, vs, ws = [], [], [], [], [], []
         for r in subset:
             has_app = any(abs(v) > 1e-6 for v in (r.approach_x, r.approach_y, r.approach_z))
-            if use_approach_origin and has_app:
-                xs.append(r.approach_x)
-                ys.append(r.approach_y)
-                zs.append(r.approach_z)
-                vec = _approach_vector_from_rpy(
-                    r.approach_roll, r.approach_pitch, r.approach_yaw, r.gripper_type
-                )
-            else:
-                xs.append(r.x)
-                ys.append(r.y)
-                zs.append(r.z)
-                vec = _approach_vector_from_rpy(r.roll, r.pitch, r.yaw, r.gripper_type)
-            us.append(float(vec[0]))
-            vs.append(float(vec[1]))
-            ws.append(float(vec[2]))
+            use_world = use_approach_origin and has_app
+            px, py, pz = (
+                (r.approach_x, r.approach_y, r.approach_z)
+                if use_world
+                else (r.x, r.y, r.z)
+            )
+            target = _target_center_for_record(r, use_world_target=use_world)
+            xs.append(px)
+            ys.append(py)
+            zs.append(pz)
+            # Teammate Dylan_show_visualise.py: vector pointing from gripper pose toward object center.
+            us.append(float(target[0] - px))
+            vs.append(float(target[1] - py))
+            ws.append(float(target[2] - pz))
 
         ax.quiver(
             xs,
@@ -92,8 +81,6 @@ def plot_grasp_directions_3d(
             length=arrow_length,
             normalize=True,
             color=color,
-            linewidth=1.4,
-            arrow_length_ratio=0.35,
             label=f"{name} ({len(subset)})",
         )
 

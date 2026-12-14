@@ -18,6 +18,7 @@ from sklearn.metrics import accuracy_score, confusion_matrix, precision_recall_f
 from sklearn.model_selection import StratifiedKFold, train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
+from sklearn.svm import SVC
 from sklearn.tree import DecisionTreeClassifier
 
 from src.model.entities import MLModelRecord, new_uuid, utc_now_iso
@@ -33,15 +34,16 @@ MODELS: dict[str, str] = {
     "logistic_regression": "Logistic Regression",
     "decision_tree": "Decision Tree",
     "random_forest": "Random Forest",
+    "svm": "RBF SVM",
 }
 
 DATASET_CHOICES: tuple[tuple[str, str], ...] = (
-    ("sqlite:kuka_pr2:cube_small", "My SQLite Grasps — KUKA iiwa + PR2 / Cube"),
-    ("sqlite:kuka_leap:grasp_cylinder", "My SQLite Grasps — KUKA iiwa + LEAP / Cylinder"),
-    ("sqlite:kuka_pr2:grasp_cylinder", "My SQLite Grasps — KUKA iiwa + PR2 / Cylinder"),
-    ("sqlite:kuka_leap:cube_small", "My SQLite Grasps — KUKA iiwa + LEAP / Cube"),
-    ("sqlite:all", "My SQLite Grasps — All Saved Grasps"),
+    ("sqlite:kuka_pr2:cube_small", "KUKA iiwa + PR2 Gripper · Cube"),
+    ("sqlite:kuka_pr2:grasp_cylinder", "KUKA iiwa + PR2 Gripper · Cylinder"),
+    ("sqlite:kuka_leap:cube_small", "KUKA iiwa + LEAP Hand · Cube"),
+    ("sqlite:kuka_leap:grasp_cylinder", "KUKA iiwa + LEAP Hand · Cylinder"),
 )
+_VALID_DATASET_KEYS: frozenset[str] = frozenset(key for key, _ in DATASET_CHOICES)
 
 
 def _pose_groups(
@@ -71,13 +73,12 @@ def _pose_groups(
             i = parents[i]
         return i
 
-    for i in range(len(records)):
-        for j in range(i):
-            if float(np.linalg.norm(xyz[i] - xyz[j])) > position_tolerance:
-                continue
+    for i in range(1, len(records)):
+        dists = np.linalg.norm(xyz[:i] - xyz[i], axis=1)
+        for j in np.flatnonzero(dists <= position_tolerance):
             angle = float(2.0 * np.arccos(np.clip(abs(float(np.dot(quats[i], quats[j]))), 0.0, 1.0)))
             if angle <= angle_tolerance + 1e-12:
-                parents[find(i)] = find(j)
+                parents[find(i)] = find(int(j))
 
     names: dict[int, str] = {}
     groups: list[str] = []
@@ -145,6 +146,17 @@ def _build_candidates(seed: int = 42, model_family: str = "random_forest") -> di
             )
             for value in (0.1, 1.0, 10.0)
         }
+    if model_family == "svm":
+        return {
+            f"svm_C_{value:g}_gamma_{gamma:g}": Pipeline(
+                [
+                    ("scaler", StandardScaler()),
+                    ("classifier", SVC(kernel="rbf", C=value, gamma=gamma, random_state=seed)),
+                ]
+            )
+            for value in (0.5, 2, 10)
+            for gamma in (0.05, 0.2)
+        }
     if model_family == "decision_tree":
         return {
             f"tree_depth_{depth}": DecisionTreeClassifier(
@@ -193,8 +205,8 @@ def _select_best_candidate_cv(
 class GraspMLClassifier(BaseGraspClassifier):
     """Concrete BaseGraspClassifier implementing pose-group deduplicated 5-fold CV & holdout evaluation."""
 
-    MIN_SAMPLES_PER_CLASS = 10
-    MAX_BALANCED_PER_CLASS = 120
+    MIN_SAMPLES_PER_CLASS = 120
+    MAX_BALANCED_PER_CLASS = 1000
 
     def __init__(self, algorithm: str = "random_forest", pairing: str = "kuka_pr2/cube_small") -> None:
         self.algorithm = algorithm
@@ -235,10 +247,13 @@ class GraspMLClassifier(BaseGraspClassifier):
         neg_count = int((clean["success"] == 0).sum())
         pos_count = int((clean["success"] == 1).sum())
         if min(neg_count, pos_count) < self.MIN_SAMPLES_PER_CLASS:
+            missing_pos = max(0, self.MIN_SAMPLES_PER_CLASS - pos_count)
+            missing_neg = max(0, self.MIN_SAMPLES_PER_CLASS - neg_count)
             raise ValidationError(
-                f"Need at least {self.MIN_SAMPLES_PER_CLASS} successful and "
-                f"{self.MIN_SAMPLES_PER_CLASS} failed grasps in SQLite to run stratified 5-fold CV "
-                f"(currently Success={pos_count}, Failed={neg_count})."
+                f"Insufficient valid data to train model: require at least {self.MIN_SAMPLES_PER_CLASS} "
+                f"successful and {self.MIN_SAMPLES_PER_CLASS} failed valid grasps in SQLite "
+                f"(currently Success={pos_count}, Failed={neg_count}; "
+                f"missing {missing_pos} Success and {missing_neg} Failed)."
             )
 
         clean["pose_group_id"] = _pose_groups(clean)
@@ -248,8 +263,9 @@ class GraspMLClassifier(BaseGraspClassifier):
         per_class = min(d_neg, d_pos, self.MAX_BALANCED_PER_CLASS)
         if per_class < self.MIN_SAMPLES_PER_CLASS:
             raise ValidationError(
-                f"Only {d_pos} unique success / {d_neg} unique failure pose groups exist "
-                f"(need at least {self.MIN_SAMPLES_PER_CLASS} distinct poses per class)."
+                f"Insufficient distinct valid poses: only {d_pos} unique success / {d_neg} unique failure "
+                f"pose groups exist (require at least {self.MIN_SAMPLES_PER_CLASS} successful and "
+                f"{self.MIN_SAMPLES_PER_CLASS} failed distinct poses to train)."
             )
 
         chosen_idx = _balanced_indices(deduped, per_class=per_class, seed=seed)
@@ -270,7 +286,11 @@ class GraspMLClassifier(BaseGraspClassifier):
         candidate, cv_acc = _select_best_candidate_cv(
             train_X, train_y, provenance.iloc[train_idx], seed=seed, model_family=algorithm
         )
-        estimator = _build_candidates(seed=seed, model_family=algorithm)[candidate].fit(train_X, train_y)
+        estimator = _build_candidates(seed=seed, model_family=algorithm)[candidate]
+        if algorithm == "svm":
+            # Enable calibrated probabilities only on the selected CV winner for inference.
+            estimator.set_params(classifier__probability=True)
+        estimator.fit(train_X, train_y)
         val_scores = _evaluate_binary(y.iloc[held_idx], estimator.predict(X.iloc[held_idx]))
 
         self.algorithm = algorithm
@@ -334,36 +354,40 @@ class GraspMLService:
         return list(DATASET_CHOICES)
 
     @staticmethod
-    def parse_dataset_key(dataset_key: str) -> tuple[str | None, str | None]:
-        """Parse dataset key into (gripper_type, object_type) or (None, None) for all."""
-        if dataset_key == "sqlite:all":
-            return None, None
-        parts = dataset_key.split(":")
-        if len(parts) == 3 and parts[0] == "sqlite":
-            return parts[1], parts[2]
-        raise ValidationError(f"Unsupported dataset selector: {dataset_key}")
+    def parse_dataset_key(dataset_key: str) -> tuple[str, str]:
+        """Parse dataset key into one of the 4 supported (gripper_type, object_type) pairings."""
+        if dataset_key not in _VALID_DATASET_KEYS:
+            raise ValidationError(
+                f"Unsupported dataset selector: {dataset_key}. "
+                "Please choose one of the 4 KUKA+Gripper / Object pairings."
+            )
+        _, gripper_type, object_type = dataset_key.split(":")
+        return gripper_type, object_type
 
     def inspect_dataset(self, dataset_key: str, sqlite_df: pd.DataFrame) -> dict[str, Any]:
         """Inspect sample readiness and class balance in SQLite."""
         g_type, o_type = self.parse_dataset_key(dataset_key)
         pos = int((sqlite_df["success"] == 1).sum()) if len(sqlite_df) else 0
         neg = int((sqlite_df["success"] == 0).sum()) if len(sqlite_df) else 0
-        ready = min(pos, neg) >= GraspMLClassifier.MIN_SAMPLES_PER_CLASS
-        pair_txt = f"{g_type} + {o_type}" if g_type and o_type else "all collected pairs"
+        req = GraspMLClassifier.MIN_SAMPLES_PER_CLASS
+        ready = min(pos, neg) >= req
+        missing_pos = max(0, req - pos)
+        missing_neg = max(0, req - neg)
+        pair_txt = f"{g_type} + {o_type}"
+        status_txt = (
+            "Ready to train"
+            if ready
+            else f"Insufficient data: need at least {req} Success and {req} Failed "
+                 f"(missing {missing_pos} Success, {missing_neg} Failed)"
+        )
         return {
             "pairing": pair_txt,
             "total_rows": len(sqlite_df),
             "success_count": pos,
             "failure_count": neg,
+            "required_per_class": req,
             "ready": ready,
-            "message": (
-                f"SQLite ({pair_txt}): {len(sqlite_df)} samples (Success={pos}, Failed={neg})"
-                + (
-                    " — Ready to train"
-                    if ready
-                    else f" — Need >= {GraspMLClassifier.MIN_SAMPLES_PER_CLASS} per class to train"
-                )
-            ),
+            "message": f"SQLite ({pair_txt}): {len(sqlite_df)} valid samples (Success={pos}, Failed={neg}) — {status_txt}",
         }
 
     def train_from_sqlite(

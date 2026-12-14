@@ -315,31 +315,18 @@ class AppController:
         session = self._require_session()
         try:
             g_type, o_type = self.ml_service.parse_dataset_key(dataset_key)
-            recs = self.repository.get_grasp_records(
-                session,
-                scope="mine",
-                gripper_type=g_type,
-                object_type=o_type,
-            )
             df = self.repository.export_grasps_dataframe(
                 session,
                 scope="mine",
                 gripper_type=g_type,
                 object_type=o_type,
             )
-            resolved_g, resolved_o = g_type, o_type
-            if (resolved_g is None or resolved_o is None) and recs:
-                pair_counts: dict[tuple[str, str], int] = {}
-                for rec in recs:
-                    pair = (rec.gripper_type, rec.object_type)
-                    pair_counts[pair] = pair_counts.get(pair, 0) + 1
-                resolved_g, resolved_o = max(pair_counts, key=lambda k: pair_counts[k])
             model = self.ml_service.train_from_sqlite(
                 session.user.id,
                 df=df,
                 algorithm_id=algorithm_id,
-                gripper_type=resolved_g,
-                object_type=resolved_o,
+                gripper_type=g_type,
+                object_type=o_type,
                 seed=seed,
             )
 
