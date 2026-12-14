@@ -1,6 +1,6 @@
 # GraspLab — COMP0213 Robotic Grasping Studio
 
-Model-View-Controller (MVC) PyQt6 application integrating a 7-DoF **KUKA iiwa** arm with two interchangeable end-effectors (**PR2 Gripper** and **16-DoF LEAP Hand**), dual persistence (**local SQLite + Supabase Auth/Postgres**), and administrator audit tooling.
+Model-View-Controller (MVC) PyQt6 application integrating a 7-DoF **KUKA iiwa** arm with two interchangeable end-effectors (**PR2 Gripper** and **16-DoF LEAP Hand**), dual persistence (**local SQLite + Supabase Auth/Postgres**), administrator audit tooling, and an integrated **scikit-learn Machine Learning training & independent simulation testing** pipeline (`ml_api.py` / `ml_training.py`).
 
 ## Architecture & Directory Layout
 
@@ -9,19 +9,20 @@ Project/
 ├── src/
 │   ├── main.py                  # Entry point (--GUI, --recovery, --replay-id)
 │   ├── model/
-│   │   ├── entities.py          # UserProfile, AuthSession, SimulationRun, GraspRecord, ActivityLog
+│   │   ├── entities.py          # UserProfile, AuthSession, SimulationRun, GraspRecord, MLModelRecord
 │   │   ├── objects.py           # Abstract BaseObject -> CubeObject, CylinderObject
 │   │   ├── grippers.py          # Abstract BaseGripper -> PR2Gripper, LeapHandGripper
 │   │   ├── kuka_arm.py          # KukaArmRig: flush flange mounting + 4-base IK reachability
-│   │   ├── simulator.py         # GraspSimulator: headless worker (>3s hold), live preview & 3D replay
+│   │   ├── simulator.py         # GraspSimulator: headless collector (>3s hold), live preview & 3D replay
 │   │   ├── database.py          # Local SQLite database (data/grasplab.db)
 │   │   ├── supabase_client.py   # Supabase Auth + PostgREST client
 │   │   ├── auth_service.py      # Email/password registration, login, offline cache, recovery
 │   │   ├── sync_repository.py   # Bidirectional SQLite <-> Supabase sync & RBAC queries
-│   │   └── ml_interface.py      # BaseGraspClassifier interface reserved for ML pipeline merge
+│   │   ├── ml_interface.py      # BaseGraspClassifier & MLTrainingResult contract
+│   │   └── ml_service.py        # Integrated ML classifier service (SQLite + ml_api/ml_training)
 │   ├── view/
 │   │   ├── login_view.py        # Login, registration, and About/FAQ dialog
-│   │   └── main_window.py       # Dashboard, Simulation + 3D plot, Dataset + Replay, Reports, Admin
+│   │   └── main_window.py       # Dashboard, Simulation+Plot, Dataset+Replay, ML Tabs, Reports, Admin
 │   ├── controller/
 │   │   └── app_controller.py    # MVC controller coordinating views and model services
 │   └── utils/
@@ -29,9 +30,12 @@ Project/
 │       ├── exceptions.py        # Domain exception hierarchy
 │       ├── plotting.py          # 3D Gripper Direction Visualization (quiver) plotter
 │       └── transforms.py        # 3D rigid transform and quaternion utilities
-├── urdf/
-│   ├── grippers/leap_hand/      # LEAP Hand URDF and STL meshes
-│   └── objects/                 # grasp_cylinder.urdf
+├── ml_api.py / ml_training.py   # Teammate ML benchmarking, pose-group CV, & independent test pipeline
+├── prepare_dataset.py           # Balanced cohort prep & pose-group deduplication
+├── run_independent_test.py      # Pre-closure prediction + physical lift test verification
+├── docs/                        # ML API documentation and experiment reports
+├── output/integration_v1/       # Verified benchmark cohorts & baseline comparison data
+├── urdf/                        # KUKA/LEAP/object URDFs and meshes
 ├── supabase/migrations/         # PostgreSQL schema and Row Level Security policies
 ├── tests/                       # Automated unit and integration tests
 ├── requirements.txt
@@ -52,31 +56,31 @@ Project/
 
 ## Running the Application
 
-* **Standard GUI mode** (Sign In / Register / Simulation / Dataset / Replay / Admin Console):
+* **Standard GUI mode** (Sign In / Register / Simulation / Dataset / ML Training & Testing / Admin Console):
 
   ```powershell
-  python src/main.py --GUI
+  python -m src.main --GUI
   ```
 
 * **Administrator Recovery mode** (CLI login directly into the Admin Console):
 
   ```powershell
-  python src/main.py --recovery jason0925pig@gmail.com <your_password>
+  python -m src.main --recovery jason0925pig@gmail.com <your_password>
   ```
 
 * **3D Replay of a specific saved grasp record**:
 
   ```powershell
-  python src/main.py --replay-id <record_uuid>
+  python -m src.main --replay-id <record_uuid>
   ```
+
+## Machine Learning Docs & Reference Experiments
+
+* [ML API Guide](docs/ML_API.md) — dataset preparation, model training (`Logistic Regression`, `Decision Tree`, `Random Forest`), and independent PyBullet trials.
+* [ML Experiment Report](docs/ML_EXPERIMENT_REPORT.md) — six-model benchmark and pose-group cross-validation metrics (`output/integration_v1/comparison.csv`).
 
 ## Running Automated Tests
 
 ```powershell
 python -m unittest discover -s tests -v
 ```
-
-## Team Workload Summary (Update Before Final Submission)
-
-* Arm integration, MVC architecture, PyQt6 views, SQLite + Supabase Auth/RLS sync: Implemented on `feat/mvc-integration`
-* ML classifier training & validation pipeline: Scheduled for teammate merge via `BaseGraspClassifier` and `AppController.get_ml_training_dataframe()`

@@ -1,0 +1,3 @@
+dataset_row_number,run_id,attempt_id,training_row_number,source_cohort_row,pose_group_id,actual_success,predicted_success,success_probability,correct,outcome
+104,dev_wsg50_cylinder_v1_seed2001,83,29,29,pose_group_0029,1,0,0.3912230060816794,False,FN
+146,dev_wsg50_cylinder_v1_seed2001,103,34,34,pose_group_0034,0,1,0.5108151490560254,False,FP

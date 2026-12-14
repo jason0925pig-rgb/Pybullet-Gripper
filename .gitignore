@@ -3,17 +3,23 @@
 .env.*
 !.env.example
 
-# Local SQLite database & simulation outputs
+# Local SQLite database & saved user ML checkpoints
 data/
 *.db
 *.db-journal
 *.db-wal
-output/
+output/*_recheck/
+output/diagnostics_pr2_cube_v1/
+output/learning_curves_pr2_cube_v1/
+output/recorded_seed42*/
+output/visual_check_seed42/
+output/ml_runs/
 
 # Python caches & IDE
 __pycache__/
 *.py[cod]
 *$py.class
 .pytest_cache/
+.venv/
 .vscode/
 .DS_Store

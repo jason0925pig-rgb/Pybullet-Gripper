@@ -1,0 +1,12 @@
+{
+  "run_id": "dev_leap_cylinder_v1_seed2001",
+  "pairing": "LEAP/grasp_cylinder",
+  "completed_trials": 250,
+  "collector_sha256": "d1975369086f92c9ec986952d5900b28545e32f5c30f8454141aae4b74938b71",
+  "hashes": {
+    "config.json": "55df7163dc90e28a8f8da132011dcd16503943dff0a951656a81fd81e5c4098b",
+    "grasps.csv": "b5ec71fb6cb4f03cd6a1d3960ee940293500412702b0adfd05c7a978585b9144",
+    "attempts.csv": "a82aabd3e096d969d37cf0ddafc733e89fb094cb04e8ac8e5ebbf9e2641ccb15",
+    "provenance.csv": "6ba210f2a84a0d2fc510841de8edc538c977b804a2ffeb4827cc8f635bb908fa"
+  }
+}

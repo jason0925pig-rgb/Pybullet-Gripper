@@ -197,4 +197,3 @@ class PR2Hand:
 if __name__ == "__main__":
     hand = PR2Hand()
     hand.run_demo()
-    
