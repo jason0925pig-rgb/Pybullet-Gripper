@@ -1,4 +1,4 @@
-"""End-to-end tests integrating teammate ml_api / ml_training with MVC, SQLite, and PyBullet."""
+"""End-to-end MVC tests for SQLite ML training (LR, Decision Tree, Random Forest) and unseen PyBullet testing."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import contextlib
 import io
 import json
 from pathlib import Path
-import shutil
 import tempfile
 import unittest
 
@@ -83,7 +82,7 @@ class MLIntegrationMVCTests(unittest.TestCase):
             with self.assertRaisesRegex(ValidationError, "at least 10 successful and 10 failed"):
                 ctrl.train_ml_model("sqlite:kuka_pr2:cube_small", "random_forest")
 
-    def test_sqlite_train_and_unseen_pre_closure_test(self) -> None:
+    def test_train_all_families_and_test_pre_closure_and_worker_cli(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             ctrl = self._make_controller(tmp)
             u = UserProfile(id="u_ml", email="ml@ucl.ac.uk", display_name="MLUser", role="user")
@@ -94,13 +93,18 @@ class MLIntegrationMVCTests(unittest.TestCase):
             self.assertTrue(summary_info["ready"])
             self.assertEqual(summary_info["total_rows"], 40)
 
-            model, note = ctrl.train_ml_model("sqlite:kuka_pr2:cube_small", "random_forest")
-            self.assertIn("SQLite", note)
-            self.assertTrue(ctrl.has_local_ml_checkpoint(model))
-            self.assertIsNotNone(model.validation_accuracy)
-            self.assertEqual(len(ctrl.get_ml_models(scope="mine")), 1)
+            trained_models = []
+            for alg_id, _ in ctrl.available_ml_algorithms():
+                model, note = ctrl.train_ml_model("sqlite:kuka_pr2:cube_small", alg_id)
+                self.assertIn("SQLite", note)
+                self.assertTrue(ctrl.has_local_ml_checkpoint(model))
+                self.assertIsNotNone(model.validation_accuracy)
+                trained_models.append(model)
+            self.assertEqual(len(ctrl.get_ml_models(scope="mine")), 3)
 
-            result, test_note = ctrl.test_ml_model(model.id, n_trials=10)
+            # Direct unseen pre-closure test on Random Forest model
+            rf_model = trained_models[-1]
+            result, test_note = ctrl.test_ml_model(rf_model.id, n_trials=10)
             self.assertIn("SQLite", test_note)
             self.assertEqual(len(result["trials"]), 10)
             self.assertTrue(0.0 <= result["accuracy"] <= 1.0)
@@ -109,46 +113,32 @@ class MLIntegrationMVCTests(unittest.TestCase):
                 self.assertIn(t["actual_success"], (0, 1))
                 self.assertEqual(t["correct"], t["prediction"] == t["actual_success"])
 
-            updated = ctrl.local_db.get_ml_model_by_id(model.id)
+            # Subprocess --worker-ml-test CLI verification on Decision Tree model
+            dt_model = trained_models[1]
+            out_json = Path(tmp) / "worker_test_out.json"
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = cli_main(
+                    [
+                        "--worker-ml-test",
+                        "--model-id",
+                        dt_model.id,
+                        "--trials",
+                        "10",
+                        "--db-path",
+                        str(ctrl.config.db_path),
+                        "--result-out",
+                        str(out_json),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            payload = json.loads(out_json.read_text(encoding="utf-8"))
+            self.assertEqual(len(payload["result"]["trials"]), 10)
+            ctrl.save_ml_test_summary(dt_model.id, payload["metrics_json"], payload["result"])
+            updated = ctrl.local_db.get_ml_model_by_id(dt_model.id)
             assert updated is not None
             self.assertEqual(len(updated.metrics_json["test_history"]), 1)
-
-    def test_ml_api_cohort_train_and_worker_cli_test(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            ctrl = self._make_controller(tmp)
-            u = UserProfile(id="u_ref", email="ref@ucl.ac.uk", display_name="RefUser", role="user")
-            ctrl.local_db.upsert_user(u)
-            ctrl.session = AuthSession(user=u, offline=True)
-
-            model, _ = ctrl.train_ml_model("ml_api:integration_v1/pr2/balanced", "decision_tree")
-            ml_run_id = str(model.metrics_json["ml_api_run_id"])
-            try:
-                self.assertTrue(ctrl.has_local_ml_checkpoint(model))
-                self.assertGreater(model.validation_accuracy or 0.0, 0.5)
-
-                out_json = Path(tmp) / "worker_test_out.json"
-                with contextlib.redirect_stdout(io.StringIO()):
-                    rc = cli_main(
-                        [
-                            "--worker-ml-test",
-                            "--model-id",
-                            model.id,
-                            "--trials",
-                            "10",
-                            "--db-path",
-                            str(ctrl.config.db_path),
-                            "--result-out",
-                            str(out_json),
-                        ]
-                    )
-                self.assertEqual(rc, 0)
-                payload = json.loads(out_json.read_text(encoding="utf-8"))
-                self.assertEqual(len(payload["result"]["trials"]), 10)
-                ctrl.save_ml_test_summary(model.id, payload["metrics_json"], payload["result"])
-                logs = ctrl.get_activity_logs(scope="mine", limit=20)
-                self.assertTrue(any(log.action == "ml_model_tested" for log in logs))
-            finally:
-                shutil.rmtree(PROJECT_ROOT / "output" / "ml_runs" / ml_run_id, ignore_errors=True)
+            logs = ctrl.get_activity_logs(scope="mine", limit=20)
+            self.assertTrue(any(log.action == "ml_model_tested" for log in logs))
 
 
 if __name__ == "__main__":

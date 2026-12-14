@@ -1,5 +1,0 @@
-protocol,encoding,mean_accuracy,slip_predictions,slip_false_positives,other_false_positives,true_positives,false_negatives
-leave_batch_out,pose_plus_clearance,0.5665430347987346,65,31,4,48,48
-leave_batch_out,raw_pose,0.5527435365986691,65,33,5,48,48
-repeated_cv,pose_plus_clearance,0.6197031039136303,325,163,25,303,177
-repeated_cv,raw_pose,0.6238866396761134,325,156,25,300,180

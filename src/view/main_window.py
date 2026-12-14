@@ -811,9 +811,9 @@ class MainWindow(QMainWindow):
         layout.addWidget(self._make_page_title("ML Training"))
 
         banner = QLabel(
-            "Integrated scikit-learn pipeline (ml_training & ml_api): selects the best CV candidate across "
-            "Logistic Regression, Decision Tree, and Random Forest with zero pose-group leakage, saves checkpoints, "
-            "and runs >= 10 unseen pre-closure PyBullet test trials."
+            "Integrated scikit-learn pipeline (src/model/ml_service.py): selects the best 5-fold CV "
+            "candidate across Logistic Regression, Decision Tree, and Random Forest with pose-group "
+            "deduplication, persists checkpoints/metadata to SQLite + Supabase, and runs >= 10 unseen PyBullet tests."
         )
         banner.setWordWrap(True)
         banner.setStyleSheet(

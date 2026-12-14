@@ -199,26 +199,24 @@ class AppController:
         return self.repository.get_ml_models(session, scope=scope)
 
     def available_ml_algorithms(self) -> list[tuple[str, str]]:
-        """Return [(model_id, display_name)] matching ml_api.list_models()."""
+        """Return [(model_id, display_name)] for ML classifier selection."""
         return self.ml_service.list_algorithms()
 
     def available_ml_datasets(self) -> list[tuple[str, str]]:
-        """Return dataset selector options combining SQLite pairs and ml_api reference cohorts."""
+        """Return SQLite dataset selector options."""
         return self.ml_service.list_datasets()
 
     def get_ml_dataset_summary(self, dataset_key: str) -> dict[str, Any]:
-        """Inspect sample readiness and class balance for the chosen dataset option."""
+        """Inspect sample readiness and class balance in SQLite for the chosen dataset option."""
         session = self._require_session()
-        mode, g_or_id, o_type = self.ml_service.parse_dataset_key(dataset_key)
-        if mode == "sqlite":
-            df = self.repository.export_grasps_dataframe(
-                session,
-                scope="mine",
-                gripper_type=g_or_id,
-                object_type=o_type,
-            )
-            return self.ml_service.inspect_dataset(dataset_key, sqlite_df=df)
-        return self.ml_service.inspect_dataset(dataset_key)
+        g_type, o_type = self.ml_service.parse_dataset_key(dataset_key)
+        df = self.repository.export_grasps_dataframe(
+            session,
+            scope="mine",
+            gripper_type=g_type,
+            object_type=o_type,
+        )
+        return self.ml_service.inspect_dataset(dataset_key, sqlite_df=df)
 
     def has_local_ml_checkpoint(self, model: MLModelRecord) -> bool:
         """Return True if trained estimator weights exist locally on disk."""
@@ -230,40 +228,36 @@ class AppController:
         algorithm_id: str,
         seed: int = 42,
     ) -> tuple[MLModelRecord, str]:
-        """Train an ML grasp classifier on SQLite records or a verified ml_api cohort."""
+        """Train an ML grasp classifier on balanced SQLite grasp records."""
         session = self._require_session()
-        mode, g_or_id, o_type = self.ml_service.parse_dataset_key(dataset_key)
-        if mode == "ml_api":
-            assert g_or_id is not None
-            model = self.ml_service.train_from_ml_api(session.user.id, g_or_id, algorithm_id)
-        else:
-            recs = self.repository.get_grasp_records(
-                session,
-                scope="mine",
-                gripper_type=g_or_id,
-                object_type=o_type,
-            )
-            df = self.repository.export_grasps_dataframe(
-                session,
-                scope="mine",
-                gripper_type=g_or_id,
-                object_type=o_type,
-            )
-            resolved_g, resolved_o = g_or_id, o_type
-            if (resolved_g is None or resolved_o is None) and recs:
-                pair_counts: dict[tuple[str, str], int] = {}
-                for rec in recs:
-                    pair = (rec.gripper_type, rec.object_type)
-                    pair_counts[pair] = pair_counts.get(pair, 0) + 1
-                resolved_g, resolved_o = max(pair_counts, key=lambda k: pair_counts[k])
-            model = self.ml_service.train_from_sqlite(
-                session.user.id,
-                df=df,
-                algorithm_id=algorithm_id,
-                gripper_type=resolved_g,
-                object_type=resolved_o,
-                seed=seed,
-            )
+        g_type, o_type = self.ml_service.parse_dataset_key(dataset_key)
+        recs = self.repository.get_grasp_records(
+            session,
+            scope="mine",
+            gripper_type=g_type,
+            object_type=o_type,
+        )
+        df = self.repository.export_grasps_dataframe(
+            session,
+            scope="mine",
+            gripper_type=g_type,
+            object_type=o_type,
+        )
+        resolved_g, resolved_o = g_type, o_type
+        if (resolved_g is None or resolved_o is None) and recs:
+            pair_counts: dict[tuple[str, str], int] = {}
+            for rec in recs:
+                pair = (rec.gripper_type, rec.object_type)
+                pair_counts[pair] = pair_counts.get(pair, 0) + 1
+            resolved_g, resolved_o = max(pair_counts, key=lambda k: pair_counts[k])
+        model = self.ml_service.train_from_sqlite(
+            session.user.id,
+            df=df,
+            algorithm_id=algorithm_id,
+            gripper_type=resolved_g,
+            object_type=resolved_o,
+            seed=seed,
+        )
 
         sync_note = self.repository.save_ml_model(session, model, log_action="ml_model_trained")
         return model, sync_note

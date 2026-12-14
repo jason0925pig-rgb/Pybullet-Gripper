@@ -1,33 +1,39 @@
-"""Unified ML training and unseen simulation testing service integrating ml_api and ml_training."""
+"""Self-contained MVC ML training and unseen PyBullet simulation testing service."""
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import json
 from pathlib import Path
 import secrets
-import sys
 from tempfile import TemporaryDirectory
 from typing import Any
 
 import joblib
 import numpy as np
 import pandas as pd
+from sklearn.base import clone
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import accuracy_score, confusion_matrix, precision_recall_fscore_support
+from sklearn.model_selection import StratifiedKFold, train_test_split
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.tree import DecisionTreeClassifier
 
 from src.model.entities import MLModelRecord, new_uuid, utc_now_iso
 from src.model.ml_interface import BaseGraspClassifier, MLTrainingResult
 from src.model.simulator import GraspSimulator
-from src.utils.config import AppConfig, PROJECT_ROOT
+from src.utils.config import AppConfig
 from src.utils.exceptions import ValidationError
 
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
 
-import ml_api
-import ml_training
-from inspect_dataset import FEATURE_COLUMNS
-from prepare_dataset import balanced_indices, pose_groups
+FEATURE_COLUMNS: list[str] = ["x", "y", "z", "roll", "pitch", "yaw"]
 
+MODELS: dict[str, str] = {
+    "logistic_regression": "Logistic Regression",
+    "decision_tree": "Decision Tree",
+    "random_forest": "Random Forest",
+}
 
 DATASET_CHOICES: tuple[tuple[str, str], ...] = (
     ("sqlite:kuka_pr2:cube_small", "My SQLite Grasps — KUKA iiwa + PR2 / Cube"),
@@ -35,13 +41,157 @@ DATASET_CHOICES: tuple[tuple[str, str], ...] = (
     ("sqlite:kuka_pr2:grasp_cylinder", "My SQLite Grasps — KUKA iiwa + PR2 / Cylinder"),
     ("sqlite:kuka_leap:cube_small", "My SQLite Grasps — KUKA iiwa + LEAP / Cube"),
     ("sqlite:all", "My SQLite Grasps — All Saved Grasps"),
-    ("ml_api:integration_v1/pr2/balanced", "Reference Cohort — PR2 / Cube (240 balanced)"),
-    ("ml_api:integration_v1/wsg/balanced", "Reference Cohort — WSG-50 / Cylinder (240 balanced)"),
 )
 
 
+def _pose_groups(
+    records: pd.DataFrame,
+    position_tolerance: float = 0.001,
+    angle_tolerance: float = float(np.pi / 180.0),
+) -> list[str]:
+    """Group nearby 6D poses via translation and quaternion angular distance."""
+    xyz = records[["x", "y", "z"]].to_numpy(dtype=float)
+    roll, pitch, yaw = (records[["roll", "pitch", "yaw"]].to_numpy(dtype=float) / 2.0).T
+    cr, cp, cy = np.cos(roll), np.cos(pitch), np.cos(yaw)
+    sr, sp, sy = np.sin(roll), np.sin(pitch), np.sin(yaw)
+    quats = np.column_stack(
+        [
+            sr * cp * cy - cr * sp * sy,
+            cr * sp * cy + sr * cp * sy,
+            cr * cp * sy - sr * sp * cy,
+            cr * cp * cy + sr * sp * sy,
+        ]
+    )
+    quats /= np.linalg.norm(quats, axis=1, keepdims=True)
+    parents = list(range(len(records)))
+
+    def find(i: int) -> int:
+        while parents[i] != i:
+            parents[i] = parents[parents[i]]
+            i = parents[i]
+        return i
+
+    for i in range(len(records)):
+        for j in range(i):
+            if float(np.linalg.norm(xyz[i] - xyz[j])) > position_tolerance:
+                continue
+            angle = float(2.0 * np.arccos(np.clip(abs(float(np.dot(quats[i], quats[j]))), 0.0, 1.0)))
+            if angle <= angle_tolerance + 1e-12:
+                parents[find(i)] = find(j)
+
+    names: dict[int, str] = {}
+    groups: list[str] = []
+    for i in range(len(records)):
+        rep = find(i)
+        if rep not in names:
+            names[rep] = f"pose_group_{len(names) + 1:04d}"
+        groups.append(names[rep])
+    return groups
+
+
+def _balanced_indices(records: pd.DataFrame, per_class: int, seed: int) -> np.ndarray:
+    """Sample equal counts of class 0 and class 1 without replacement."""
+    rng = np.random.default_rng(seed)
+    selected: list[int] = []
+    labels = records["success"].to_numpy()
+    for label in (0, 1):
+        pool = np.flatnonzero(labels == label)
+        if len(pool) < per_class:
+            raise ValidationError(f"Insufficient class {label} samples: {len(pool)} < {per_class}")
+        selected.extend(rng.choice(pool, size=per_class, replace=False).tolist())
+    return rng.permutation(selected)
+
+
+def _evaluate_binary(y_true: Any, predictions: Any) -> dict[str, Any]:
+    """Compute binary accuracy, precision, recall, F1, and confusion counts."""
+    tn, fp, fn, tp = confusion_matrix(y_true, predictions, labels=[0, 1]).ravel()
+    precision, recall, f1, _ = precision_recall_fscore_support(
+        y_true, predictions, average="binary", pos_label=1, zero_division=0
+    )
+    return {
+        "accuracy": float(accuracy_score(y_true, predictions)),
+        "success_precision": float(precision),
+        "success_recall": float(recall),
+        "success_f1": float(f1),
+        "tn": int(tn),
+        "fp": int(fp),
+        "fn": int(fn),
+        "tp": int(tp),
+    }
+
+
+def _build_candidates(seed: int = 42, model_family: str = "random_forest") -> dict[str, Any]:
+    """Build candidate estimators matching the team CV search specifications."""
+    if model_family == "random_forest":
+        return {
+            f"forest_depth_{depth}": RandomForestClassifier(
+                n_estimators=100,
+                max_depth=depth,
+                min_samples_leaf=5,
+                max_features="sqrt",
+                bootstrap=True,
+                random_state=seed,
+                n_jobs=1,
+            )
+            for depth in (2, 3, 4)
+        }
+    if model_family == "logistic_regression":
+        return {
+            f"logistic_C_{value:g}": Pipeline(
+                [
+                    ("scaler", StandardScaler()),
+                    ("classifier", LogisticRegression(C=value, max_iter=1000, random_state=seed)),
+                ]
+            )
+            for value in (0.1, 1.0, 10.0)
+        }
+    if model_family == "decision_tree":
+        return {
+            f"tree_depth_{depth}": DecisionTreeClassifier(
+                max_depth=depth,
+                min_samples_leaf=5,
+                random_state=seed,
+            )
+            for depth in (2, 3, 4)
+        }
+    raise ValidationError(f"Unsupported ML algorithm '{model_family}'.")
+
+
+def _select_best_candidate_cv(
+    X: pd.DataFrame,
+    y: pd.Series,
+    provenance: pd.DataFrame,
+    seed: int,
+    model_family: str,
+) -> tuple[str, float]:
+    """Rank candidates via stratified 5-fold CV on training folds only."""
+    if int(y.value_counts().min()) < 5 or set(y) != {0, 1}:
+        raise ValidationError("Five-fold CV requires at least five rows per class in the training split.")
+    splitter = StratifiedKFold(n_splits=5, shuffle=True, random_state=seed)
+    splits = list(splitter.split(X, y))
+    for train_idx, val_idx in splits:
+        if set(provenance.iloc[train_idx]["pose_group_id"]) & set(provenance.iloc[val_idx]["pose_group_id"]):
+            raise ValidationError("Near-identical pose groups crossed CV folds.")
+
+    prototypes = _build_candidates(seed=seed, model_family=model_family)
+    best_name = ""
+    best_acc = -1.0
+    for name, proto in prototypes.items():
+        fold_accs: list[float] = []
+        for train_idx, val_idx in splits:
+            model = clone(proto)
+            model.fit(X.iloc[train_idx], y.iloc[train_idx])
+            pred = model.predict(X.iloc[val_idx])
+            fold_accs.append(float(accuracy_score(y.iloc[val_idx], pred)))
+        mean_acc = float(np.mean(fold_accs))
+        if mean_acc > best_acc + 1e-12:
+            best_acc = mean_acc
+            best_name = name
+    return best_name, best_acc
+
+
 class GraspMLClassifier(BaseGraspClassifier):
-    """Concrete BaseGraspClassifier powered by teammate ml_training & prepare_dataset pipelines."""
+    """Concrete BaseGraspClassifier implementing pose-group deduplicated 5-fold CV & holdout evaluation."""
 
     MIN_SAMPLES_PER_CLASS = 10
     MAX_BALANCED_PER_CLASS = 120
@@ -64,6 +214,9 @@ class GraspMLClassifier(BaseGraspClassifier):
         algorithm = str(hyperparameters.get("algorithm", self.algorithm))
         pairing = str(hyperparameters.get("pairing", self.pairing))
 
+        if algorithm not in MODELS:
+            raise ValidationError(f"Unsupported ML algorithm '{algorithm}'. Choose from: {sorted(MODELS)}")
+
         required_cols = FEATURE_COLUMNS + ["success"]
         if not set(required_cols).issubset(dataset.columns):
             raise ValidationError(f"Training dataset must contain columns: {required_cols}")
@@ -81,18 +234,14 @@ class GraspMLClassifier(BaseGraspClassifier):
 
         neg_count = int((clean["success"] == 0).sum())
         pos_count = int((clean["success"] == 1).sum())
-        min_count = min(neg_count, pos_count)
-        if min_count < self.MIN_SAMPLES_PER_CLASS:
+        if min(neg_count, pos_count) < self.MIN_SAMPLES_PER_CLASS:
             raise ValidationError(
                 f"Need at least {self.MIN_SAMPLES_PER_CLASS} successful and "
                 f"{self.MIN_SAMPLES_PER_CLASS} failed grasps in SQLite to run stratified 5-fold CV "
-                f"(currently Success={pos_count}, Failed={neg_count}).\n\n"
-                "Collect more grasps in Simulation or select one of the Reference Cohorts."
+                f"(currently Success={pos_count}, Failed={neg_count})."
             )
 
-        # Deduplicate near-identical poses cleanly so train/val split never leaks pose groups
-        groups, _ = pose_groups(clean)
-        clean["pose_group_id"] = groups
+        clean["pose_group_id"] = _pose_groups(clean)
         deduped = clean.drop_duplicates(subset=["pose_group_id"], keep="first").reset_index(drop=True)
         d_neg = int((deduped["success"] == 0).sum())
         d_pos = int((deduped["success"] == 1).sum())
@@ -103,36 +252,26 @@ class GraspMLClassifier(BaseGraspClassifier):
                 f"(need at least {self.MIN_SAMPLES_PER_CLASS} distinct poses per class)."
             )
 
-        chosen_idx = balanced_indices(deduped, per_class=per_class, seed=seed)
+        chosen_idx = _balanced_indices(deduped, per_class=per_class, seed=seed)
         chosen = deduped.iloc[chosen_idx].reset_index(drop=True)
 
         X = chosen[FEATURE_COLUMNS].copy()
         y = chosen["success"].copy()
         provenance = chosen[["pose_group_id"]].copy()
 
-        train_idx, held_idx = ml_training.make_split(y, provenance, seed=seed)
-        train_idx.sort()
-        train_X, train_y = X.iloc[train_idx], y.iloc[train_idx]
-
-        valid_families = {opt["model_id"] for opt in ml_api.list_models()}
-        if algorithm not in valid_families:
-            raise ValidationError(f"Unsupported ML algorithm '{algorithm}'. Choose from: {sorted(valid_families)}")
-
-        ml_pairing = "PR2/cube_small" if "pr2" in pairing.lower() else pairing
-        _, ranking, _, _ = ml_training.compare_candidates(
-            train_X,
-            train_y,
-            provenance.iloc[train_idx],
-            seed=seed,
-            model_family=algorithm,
-            pairing=ml_pairing,
+        train_idx, held_idx = train_test_split(
+            np.arange(len(y)), test_size=0.2, random_state=seed, stratify=y
         )
-        candidate = str(ranking.iloc[0].candidate)
-        cv_acc = float(ranking.iloc[0].mean_accuracy)
-        estimator = ml_training.candidates(
-            seed=seed, model_family=algorithm, pairing=ml_pairing
-        )[candidate].fit(train_X, train_y)
-        val_scores = ml_training.evaluate(y.iloc[held_idx], estimator.predict(X.iloc[held_idx]))
+        if set(provenance.iloc[train_idx]["pose_group_id"]) & set(provenance.iloc[held_idx]["pose_group_id"]):
+            raise ValidationError("Pose groups cross train/validation split.")
+        train_idx.sort()
+
+        train_X, train_y = X.iloc[train_idx], y.iloc[train_idx]
+        candidate, cv_acc = _select_best_candidate_cv(
+            train_X, train_y, provenance.iloc[train_idx], seed=seed, model_family=algorithm
+        )
+        estimator = _build_candidates(seed=seed, model_family=algorithm)[candidate].fit(train_X, train_y)
+        val_scores = _evaluate_binary(y.iloc[held_idx], estimator.predict(X.iloc[held_idx]))
 
         self.algorithm = algorithm
         self.pairing = pairing
@@ -145,11 +284,13 @@ class GraspMLClassifier(BaseGraspClassifier):
         self.validation_metrics = val_scores
         classifier = getattr(estimator, "named_steps", {}).get("classifier", estimator)
         self.classifier_params = {
-            k: v for k, v in classifier.get_params(deep=False).items() if isinstance(v, (int, float, str, bool, type(None)))
+            k: v
+            for k, v in classifier.get_params(deep=False).items()
+            if isinstance(v, (int, float, str, bool, type(None)))
         }
 
         return MLTrainingResult(
-            model_name=f"{ml_api.MODELS[algorithm]} ({candidate})",
+            model_name=f"{MODELS[algorithm]} ({candidate})",
             algorithm=algorithm,
             train_samples=len(chosen),
             validation_accuracy=float(val_scores["accuracy"]),
@@ -170,23 +311,9 @@ class GraspMLClassifier(BaseGraspClassifier):
         pose_df = poses[FEATURE_COLUMNS]
         return [int(val) for val in self.estimator.predict(pose_df)]
 
-    def predict_with_probabilities(self, poses: pd.DataFrame) -> tuple[list[int], list[float]]:
-        """Predict binary labels along with probability for class 1 (success)."""
-        if self.estimator is None:
-            raise ValidationError("Classifier has not been trained or loaded yet.")
-        pose_df = poses[FEATURE_COLUMNS]
-        preds = [int(val) for val in self.estimator.predict(pose_df)]
-        if hasattr(self.estimator, "predict_proba"):
-            classes = list(self.estimator.classes_)
-            pos_idx = classes.index(1)
-            probs = [float(p_row[pos_idx]) for p_row in self.estimator.predict_proba(pose_df)]
-        else:
-            probs = [float(p) for p in preds]
-        return preds, probs
-
 
 class GraspMLService:
-    """Service bridging SQLite/Supabase records, ml_api reference workflows, and PyBullet test runs."""
+    """Service coordinating SQLite training, checkpoint persistence, and unseen PyBullet testing."""
 
     def __init__(self, config: AppConfig, simulator: GraspSimulator | None = None) -> None:
         self.config = config
@@ -198,60 +325,39 @@ class GraspMLService:
 
     @staticmethod
     def list_algorithms() -> list[tuple[str, str]]:
-        """Return [(model_id, display_name)] matching ml_api.list_models()."""
-        return [(item["model_id"], item["display_name"]) for item in ml_api.list_models()]
+        """Return [(model_id, display_name)] for classifier selection."""
+        return [(key, label) for key, label in MODELS.items()]
 
     @staticmethod
     def list_datasets() -> list[tuple[str, str]]:
-        """Return dataset source identifiers and display labels for the ML Training UI."""
+        """Return dataset selector identifiers and display labels."""
         return list(DATASET_CHOICES)
 
     @staticmethod
-    def parse_dataset_key(dataset_key: str) -> tuple[str, str | None, str | None]:
-        """Parse dataset key into (mode, gripper_or_dataset_id, object_or_none)."""
-        if dataset_key.startswith("ml_api:"):
-            return "ml_api", dataset_key.split(":", 1)[1], None
+    def parse_dataset_key(dataset_key: str) -> tuple[str | None, str | None]:
+        """Parse dataset key into (gripper_type, object_type) or (None, None) for all."""
         if dataset_key == "sqlite:all":
-            return "sqlite", None, None
+            return None, None
         parts = dataset_key.split(":")
         if len(parts) == 3 and parts[0] == "sqlite":
-            return "sqlite", parts[1], parts[2]
+            return parts[1], parts[2]
         raise ValidationError(f"Unsupported dataset selector: {dataset_key}")
 
-    def inspect_dataset(self, dataset_key: str, sqlite_df: pd.DataFrame | None = None) -> dict[str, Any]:
-        """Inspect readiness and sample counts for either SQLite data or ml_api cohorts."""
-        mode, arg1, arg2 = self.parse_dataset_key(dataset_key)
-        if mode == "ml_api":
-            assert arg1 is not None
-            info = ml_api.get_dataset_details(arg1)
-            return {
-                "mode": "ml_api",
-                "pairing": info["pairing"],
-                "total_rows": int(info["selected_rows"]),
-                "success_count": int(info["class_counts"].get("1", 0)),
-                "failure_count": int(info["class_counts"].get("0", 0)),
-                "ready": True,
-                "message": (
-                    f"Reference cohort ready: {info['selected_rows']} balanced rows "
-                    f"(Success={info['class_counts'].get('1', 0)}, "
-                    f"Failed={info['class_counts'].get('0', 0)}, Pairing={info['pairing']})."
-                ),
-            }
-
-        df = sqlite_df if sqlite_df is not None else pd.DataFrame(columns=FEATURE_COLUMNS + ["success"])
-        pos = int((df["success"] == 1).sum()) if len(df) else 0
-        neg = int((df["success"] == 0).sum()) if len(df) else 0
+    def inspect_dataset(self, dataset_key: str, sqlite_df: pd.DataFrame) -> dict[str, Any]:
+        """Inspect sample readiness and class balance in SQLite."""
+        g_type, o_type = self.parse_dataset_key(dataset_key)
+        pos = int((sqlite_df["success"] == 1).sum()) if len(sqlite_df) else 0
+        neg = int((sqlite_df["success"] == 0).sum()) if len(sqlite_df) else 0
         ready = min(pos, neg) >= GraspMLClassifier.MIN_SAMPLES_PER_CLASS
-        pair_txt = f"{arg1} + {arg2}" if arg1 and arg2 else "all collected pairs"
+        pair_txt = f"{g_type} + {o_type}" if g_type and o_type else "all collected pairs"
         return {
-            "mode": "sqlite",
             "pairing": pair_txt,
-            "total_rows": len(df),
+            "total_rows": len(sqlite_df),
             "success_count": pos,
             "failure_count": neg,
             "ready": ready,
             "message": (
-                f"SQLite ({pair_txt}): {len(df)} samples (Success={pos}, Failed={neg})"
+                f"SQLite ({pair_txt}): {len(sqlite_df)} samples (Success={pos}, Failed={neg})"
                 + (
                     " — Ready to train"
                     if ready
@@ -269,7 +375,7 @@ class GraspMLService:
         object_type: str | None = None,
         seed: int = 42,
     ) -> MLModelRecord:
-        """Train classifier using teammate's ml_training CV workflow on user's SQLite data."""
+        """Train classifier with 5-fold CV on balanced SQLite records and save local checkpoint."""
         g_type = gripper_type or "kuka_pr2"
         o_type = object_type or "cube_small"
         pairing = f"{g_type}/{o_type}"
@@ -298,7 +404,7 @@ class GraspMLService:
             )
             tmp_path.replace(artifact_path)
 
-        display_algo = ml_api.MODELS[algorithm_id]
+        display_algo = MODELS[algorithm_id]
         metrics = {
             "source_mode": "sqlite",
             "model_run_id": model_uuid,
@@ -327,139 +433,62 @@ class GraspMLService:
             created_at=utc_now_iso(),
         )
 
-    def train_from_ml_api(self, user_id: str, dataset_id: str, algorithm_id: str) -> MLModelRecord:
-        """Train directly via teammate's ml_api.train_model on verified integration cohorts."""
-        training = ml_api.train_model(dataset_id, algorithm_id)
-        details = ml_api.get_model_details(training["model_run_id"])
-        pairing = str(training["pairing"])
-        if pairing == "PR2/cube_small":
-            g_type, o_type = "kuka_pr2", "cube_small"
-        elif pairing == "WSG-50/grasp_cylinder":
-            g_type, o_type = "wsg_50", "grasp_cylinder"
-        else:
-            raw_g, _, raw_o = pairing.partition("/")
-            g_type, o_type = raw_g.lower(), raw_o or "cube_small"
-
-        display_algo = ml_api.MODELS[algorithm_id]
-        model_uuid = new_uuid()
-        metrics = {
-            "source_mode": "ml_api",
-            "ml_api_run_id": training["model_run_id"],
-            "dataset_id": training["dataset_id"],
-            "pairing": pairing,
-            "candidate": training["candidate"],
-            "cv_accuracy": float(training["cv_accuracy"]),
-            "training_rows": int(training["training_rows"]),
-            "validation_rows": int(training["validation_rows"]),
-            "classifier_params": details.get("classifier_params"),
-            "trained_at": details.get("trained_at") or datetime.now(timezone.utc).isoformat(),
-            "test_history": [],
-        }
-        return MLModelRecord(
-            id=model_uuid,
-            user_id=user_id,
-            model_name=f"{display_algo} · {training['candidate']} (Ref)",
-            algorithm=algorithm_id,
-            gripper_type=g_type,
-            object_type=o_type,
-            train_samples=int(training["training_rows"]) + int(training["validation_rows"]),
-            validation_accuracy=float(training["validation_accuracy"]),
-            metrics_json=metrics,
-            created_at=utc_now_iso(),
-        )
-
-    def has_local_checkpoint(self, model: MLModelRecord) -> bool:
-        """Return True if the serialized estimator file for this record exists on this machine."""
-        meta = model.metrics_json or {}
-        if meta.get("source_mode") == "ml_api":
-            run_id = str(meta.get("ml_api_run_id") or "")
-            return bool(run_id and (ml_api.RUNS / run_id / "selected_training_model.joblib").is_file())
-        artifact_str = str(meta.get("artifact_path") or "")
+    @staticmethod
+    def has_local_checkpoint(model: MLModelRecord) -> bool:
+        """Return True if the serialized estimator file exists on this machine."""
+        artifact_str = str((model.metrics_json or {}).get("artifact_path") or "")
         return bool(artifact_str and Path(artifact_str).is_file())
 
     def test_model_record(self, model: MLModelRecord, n_trials: int = 10) -> tuple[MLModelRecord, dict[str, Any]]:
-        """Execute >=10 unseen PyBullet grasps, predicting before closure, and record history."""
+        """Execute >= 10 unseen PyBullet grasps, predicting before closure, and record history."""
         if not isinstance(n_trials, int) or isinstance(n_trials, bool) or n_trials < 10:
-            raise ValidationError("Coursework & ML API require at least 10 unseen test grasps.")
+            raise ValidationError("Independent test requires at least 10 unseen grasp trials.")
         meta = dict(model.metrics_json or {})
-        mode = meta.get("source_mode")
-
-        if mode == "ml_api":
-            run_id = str(meta.get("ml_api_run_id") or "")
-            if not run_id or not (ml_api.RUNS / run_id / "selected_training_model.joblib").is_file():
-                raise ValidationError(
-                    "Local ml_api checkpoint not found on this machine. Please retrain first."
-                )
-            raw = ml_api.test_model(run_id, n_trials=int(n_trials))
-            trials = [
-                {
-                    "trial_no": idx,
-                    "attempt_id": int(t["attempt_id"]),
-                    "prediction": int(t["prediction"]),
-                    "probability": None,
-                    "actual_success": int(t["actual_success"]),
-                    "correct": bool(t["correct"]),
-                }
-                for idx, t in enumerate(raw["trials"], start=1)
-            ]
-            actual_succ = sum(t["actual_success"] for t in trials)
-            phys_rate = actual_succ / len(trials) if trials else 0.0
-            summary_entry = {
-                "seed": raw["seed"],
-                "n_trials": len(trials),
-                "accuracy": float(raw["accuracy"]),
-                "physical_grasp_success_rate": float(phys_rate),
-                "output": str(raw["output"]),
-                "tested_at": datetime.now(timezone.utc).isoformat(),
-            }
-        elif mode == "sqlite":
-            artifact_path = Path(str(meta.get("artifact_path") or ""))
-            if not artifact_path.is_file():
-                raise ValidationError(
-                    "Model weights checkpoint is stored locally on the machine that trained it; "
-                    "please retrain on this device to run PyBullet inference."
-                )
-            bundle = joblib.load(artifact_path)
-            estimator = bundle["estimator"]
-            g_type = str(bundle.get("gripper_type") or model.gripper_type)
-            o_type = str(bundle.get("object_type") or model.object_type)
-            classes = list(estimator.classes_)
-            pos_idx = classes.index(1)
-
-            def predict_pre_closure(features: tuple[float, float, float, float, float, float]) -> tuple[int, float]:
-                pose_df = pd.DataFrame([list(features)], columns=FEATURE_COLUMNS)
-                pred = int(estimator.predict(pose_df)[0])
-                prob = (
-                    float(estimator.predict_proba(pose_df)[0, pos_idx])
-                    if hasattr(estimator, "predict_proba")
-                    else float(pred)
-                )
-                return pred, prob
-
-            seed = (1 << 30) + secrets.randbits(30)
-            trials = self.simulator.evaluate_with_predictor(
-                user_id=model.user_id,
-                gripper_type=g_type,
-                object_type=o_type,
-                n_trials=int(n_trials),
-                seed=seed,
-                predict_fn=predict_pre_closure,
+        artifact_path = Path(str(meta.get("artifact_path") or ""))
+        if not artifact_path.is_file():
+            raise ValidationError(
+                "Model weights checkpoint is stored locally on the machine that trained it; "
+                "please retrain on this device to run PyBullet inference."
             )
-            y_true = [t["actual_success"] for t in trials]
-            y_pred = [t["prediction"] for t in trials]
-            eval_metrics = ml_training.evaluate(y_true, y_pred)
-            phys_rate = sum(y_true) / len(y_true) if y_true else 0.0
-            summary_entry = {
-                "seed": seed,
-                "n_trials": len(trials),
-                "accuracy": float(eval_metrics["accuracy"]),
-                "physical_grasp_success_rate": float(phys_rate),
-                "metrics": eval_metrics,
-                "output": "sqlite_kuka_unseen_test",
-                "tested_at": datetime.now(timezone.utc).isoformat(),
-            }
-        else:
-            raise ValidationError("Selected ML model has unsupported or legacy checkpoint metadata.")
+
+        bundle = joblib.load(artifact_path)
+        estimator = bundle["estimator"]
+        g_type = str(bundle.get("gripper_type") or model.gripper_type)
+        o_type = str(bundle.get("object_type") or model.object_type)
+        classes = list(estimator.classes_)
+        pos_idx = classes.index(1)
+
+        def predict_pre_closure(features: tuple[float, float, float, float, float, float]) -> tuple[int, float]:
+            pose_df = pd.DataFrame([list(features)], columns=FEATURE_COLUMNS)
+            pred = int(estimator.predict(pose_df)[0])
+            prob = (
+                float(estimator.predict_proba(pose_df)[0, pos_idx])
+                if hasattr(estimator, "predict_proba")
+                else float(pred)
+            )
+            return pred, prob
+
+        seed = (1 << 30) + secrets.randbits(30)
+        trials = self.simulator.evaluate_with_predictor(
+            user_id=model.user_id,
+            gripper_type=g_type,
+            object_type=o_type,
+            n_trials=int(n_trials),
+            seed=seed,
+            predict_fn=predict_pre_closure,
+        )
+        y_true = [t["actual_success"] for t in trials]
+        y_pred = [t["prediction"] for t in trials]
+        eval_metrics = _evaluate_binary(y_true, y_pred)
+        phys_rate = sum(y_true) / len(y_true) if y_true else 0.0
+        summary_entry = {
+            "seed": seed,
+            "n_trials": len(trials),
+            "accuracy": float(eval_metrics["accuracy"]),
+            "physical_grasp_success_rate": float(phys_rate),
+            "metrics": eval_metrics,
+            "tested_at": datetime.now(timezone.utc).isoformat(),
+        }
 
         history = list(meta.get("test_history") or [])
         history.append(summary_entry)
@@ -487,6 +516,5 @@ class GraspMLService:
             "n_trials": summary_entry["n_trials"],
             "accuracy": summary_entry["accuracy"],
             "physical_grasp_success_rate": summary_entry["physical_grasp_success_rate"],
-            "output": summary_entry["output"],
             "trials": trials,
         }
