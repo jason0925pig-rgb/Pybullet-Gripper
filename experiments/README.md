@@ -1,0 +1,102 @@
+# Offline experiments
+
+Run commands from the repository root with the project environment active.
+Use a fresh output directory each time. The GUI imports `ml_api` directly.
+
+| Study | Entry point or command |
+| --- | --- |
+| Current six-model comparison | `python -m experiments.benchmark_models --current --output output/integration_recheck` |
+| Cuboid comparison | `python -m experiments.run_pr2_cuboid --output output/cuboid_recheck` |
+| Target offsets (historical WSG-50) | `python -m experiments.evaluate_wsg_offsets --output output/offsets_recheck` |
+| LEAP angle and geometry studies | [Commands and findings](../docs/ML_EXPERIMENT_REPORT.md#leap-angle-encoding-follow-up) |
+
+The benchmark without `--current` trains today's models on archived datasets.
+Historical model files can require their original Python import paths.
+Keep the root-level compatibility modules and frozen data in place.
+
+## Historical PR2 replay
+
+**Replay 10 historical model predictions (0.33 m).** This loads the saved logistic regression
+model and repeats the recorded seed-9001 test. The terminal shows the predicted
+and actual outcome for each grasp. Expect 10 valid attempts and 8 correct
+predictions in the tested environment. Use a fresh output directory if you
+repeat the command.
+
+```bash
+python run_independent_test.py --cohort output/dev_pr2_cube_v1_manifest.json --search output/cv_pr2_cube_v1_seed42 --samples 10 --seed 9001 --output output/quick_prediction_recheck
+```
+
+Open `output/quick_prediction_recheck/test_predictions.csv` for each pose and
+its prediction. See `test_summary.json` in the same directory for accuracy.
+
+## PR2 cube workflow
+
+The approach radius spans 0.33 to 0.60 m. The final base-to-cube distance
+defaults to 0.32 m and can be set independently with `pr2_gripper.py --endpoint`.
+The first command collects, trains and tests the current cube configuration.
+The second repeats the sampling comparison and the seed-10433 confirmation
+(100 pre-closure predictions per shape and endpoint, four conditions).
+
+```bash
+python -m experiments.run_pr2_experiment --output output/pr2_cube_v2_recheck
+python -m experiments.evaluate_pr2_sampling --output output/pr2_sampling_recheck
+```
+
+The confirmation table is `confirmation_seed10433.csv` in the comparison
+directory. The original `version1_gripper` remains available for archived runs.
+
+## First-round ML workflow (historical)
+
+The original CLI scripts remain at the repository root for reproducibility.
+
+```mermaid
+flowchart TD
+    collect["version1_gripper — Sample and simulate grasps"]
+    prepare["prepare_dataset.py — Verify and balance the records"]
+    baseline["train_baseline.py — Freeze the split and train baselines"]
+    tune["tune_models.py — Compare settings and save selected models"]
+    validate["evaluate_selected.py — Score a saved model on validation rows"]
+    test["run_independent_test.py — Predict and execute new grasps"]
+
+    collect -->|"Labeled poses"| prepare
+    prepare -->|"Balanced data"| baseline
+    baseline -->|"Frozen split"| tune
+    tune --> validate
+    tune --> test
+```
+
+`run_independent_test.py` reuses the simulator in `version1_gripper`.
+It predicts before finger closure and scores the prediction after the lift.
+
+For the **historical PR2 experiment**, see the
+[balanced dataset](../output/dev_pr2_cube_v1_balanced240/development.csv) and the
+[comparison results](../output/independent_comparison_pr2_cube_v1_seed9002/test_summary.json).
+Read the training scripts when you need to retrain, check the split, or change
+the model settings.
+
+## Supporting ML files
+
+These scripts explain or extend the first-round experiments. The raw-pose
+workflow above can run without reproducing these experiments.
+
+| File | When to open it |
+| --- | --- |
+| [diagnose_models.py](../diagnose_models.py) | Check which poses the models misclassified. This module also provides shared experiment settings for the analysis scripts and pipeline training. |
+| [plot_learning_curves.py](../plot_learning_curves.py) | Check how scores changed with the number of training samples. |
+| [compare_pose_features.py](../compare_pose_features.py), [train_pose_pipeline.py](../train_pose_pipeline.py) | Reproduce the raw-angle vs. sin/cos experiment or train a new sin/cos pipeline. The saved sin/cos model uses `encode_angles` from the comparison module at prediction time. |
+
+## WSG-50 and cylinder
+
+Run the default cylinder experiment in a fresh directory. It collects 700 valid
+grasps, balances the dataset, trains and validates a classifier, then runs 30
+independent tests. The second command tests the historical 1.5 N reference model across
+nine force and mass settings.
+
+```bash
+python -m experiments.run_cylinder_experiment --output output/wsg50_cylinder_v2_recheck
+python -m experiments.evaluate_wsg_robustness --output output/wsg50_robustness_recheck
+```
+
+For newly trained models use the [GUI API](../README.md#ml-api-for-the-gui).
+For historical LEAP experiments use `python -m experiments.run_cylinder_experiment --leap`
+with a fresh `--output` directory. See the [collection guide](../ML_DATA_COLLECTION.md).

@@ -1,0 +1,12 @@
+{
+  "run_id": "batch_wsg",
+  "pairing": "WSG-50/grasp_cylinder",
+  "completed_trials": 700,
+  "collector_sha256": "caed17ec14e3938247b5287d00330cec41398debda2524f5962fea294f0a9661",
+  "hashes": {
+    "config.json": "874ae3d5982ebfb0e397d9f0e94064e44fb9dd46147030944ff8a1356e2d6289",
+    "grasps.csv": "66532427e8c5e1e63b9a06ec12dc2e4a5be118ef9d5f459f9dad3ee7ae7276f6",
+    "attempts.csv": "6a12ffbfd8f201d3ab08c8fdd1eba1dbeccb6cc41b40b7534455c7cce8431747",
+    "provenance.csv": "af3d21ed0e76fd5a33963969c8d8cd9a9b6591b49030531cf14e9a66f737fc2e"
+  }
+}

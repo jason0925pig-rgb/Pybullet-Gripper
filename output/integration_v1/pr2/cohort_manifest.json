@@ -1,0 +1,19 @@
+{
+  "pairing": "PR2/cube_small",
+  "completed_trials": 500,
+  "class_counts": {
+    "0": 287,
+    "1": 213
+  },
+  "asset_hashes": {
+    "version1_gripper": "962025d2c3093aba78af49e4150382e82e4803370788a44390bfe6739af0e2b9",
+    "pr2_gripper.py": "cff13ddb5b8219fb552330e192206577a40fa955c5055fd12e0717f9d5a57c96"
+  },
+  "runs": [
+    {
+      "run_id": "batch_pr2",
+      "manifest": "output/integration_v1/pr2/collection_manifest.json",
+      "manifest_sha256": "36a7a801a57c57d5427ed3bc3ac1401826713409e49b0087afd138b2c93c6fec"
+    }
+  ]
+}
