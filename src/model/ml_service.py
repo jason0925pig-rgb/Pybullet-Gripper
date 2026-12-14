@@ -202,6 +202,32 @@ def _select_best_candidate_cv(
     return best_name, best_acc
 
 
+def _clean_and_dedupe_poses(dataset: pd.DataFrame) -> tuple[pd.DataFrame, int, int, int, int]:
+    """Validate finite 6D pose rows, compute raw counts, and deduplicate near-identical pose groups."""
+    required_cols = FEATURE_COLUMNS + ["success"]
+    if not set(required_cols).issubset(dataset.columns):
+        raise ValidationError(f"Training dataset must contain columns: {required_cols}")
+    if dataset.empty:
+        raise ValidationError("No grasp records found for the selected dataset.")
+
+    clean = dataset[required_cols].dropna().copy()
+    for col in FEATURE_COLUMNS:
+        clean[col] = clean[col].astype(float)
+    clean["success"] = clean["success"].astype(int)
+    if not np.isfinite(clean.to_numpy(dtype=float)).all():
+        raise ValidationError("Dataset contains non-finite numeric values.")
+    if not clean["success"].isin([0, 1]).all():
+        raise ValidationError("Dataset labels must be binary (0 or 1).")
+
+    raw_neg = int((clean["success"] == 0).sum())
+    raw_pos = int((clean["success"] == 1).sum())
+    clean["pose_group_id"] = _pose_groups(clean)
+    deduped = clean.drop_duplicates(subset=["pose_group_id"], keep="first").reset_index(drop=True)
+    unique_neg = int((deduped["success"] == 0).sum())
+    unique_pos = int((deduped["success"] == 1).sum())
+    return deduped, raw_pos, raw_neg, unique_pos, unique_neg
+
+
 class GraspMLClassifier(BaseGraspClassifier):
     """Concrete BaseGraspClassifier implementing pose-group deduplicated 5-fold CV & holdout evaluation."""
 
@@ -229,23 +255,7 @@ class GraspMLClassifier(BaseGraspClassifier):
         if algorithm not in MODELS:
             raise ValidationError(f"Unsupported ML algorithm '{algorithm}'. Choose from: {sorted(MODELS)}")
 
-        required_cols = FEATURE_COLUMNS + ["success"]
-        if not set(required_cols).issubset(dataset.columns):
-            raise ValidationError(f"Training dataset must contain columns: {required_cols}")
-        if dataset.empty:
-            raise ValidationError("No grasp records found for the selected dataset.")
-
-        clean = dataset[required_cols].dropna().copy()
-        for col in FEATURE_COLUMNS:
-            clean[col] = clean[col].astype(float)
-        clean["success"] = clean["success"].astype(int)
-        if not np.isfinite(clean.to_numpy(dtype=float)).all():
-            raise ValidationError("Dataset contains non-finite numeric values.")
-        if not clean["success"].isin([0, 1]).all():
-            raise ValidationError("Dataset labels must be binary (0 or 1).")
-
-        neg_count = int((clean["success"] == 0).sum())
-        pos_count = int((clean["success"] == 1).sum())
+        deduped, pos_count, neg_count, d_pos, d_neg = _clean_and_dedupe_poses(dataset)
         if min(neg_count, pos_count) < self.MIN_SAMPLES_PER_CLASS:
             missing_pos = max(0, self.MIN_SAMPLES_PER_CLASS - pos_count)
             missing_neg = max(0, self.MIN_SAMPLES_PER_CLASS - neg_count)
@@ -256,10 +266,6 @@ class GraspMLClassifier(BaseGraspClassifier):
                 f"missing {missing_pos} Success and {missing_neg} Failed)."
             )
 
-        clean["pose_group_id"] = _pose_groups(clean)
-        deduped = clean.drop_duplicates(subset=["pose_group_id"], keep="first").reset_index(drop=True)
-        d_neg = int((deduped["success"] == 0).sum())
-        d_pos = int((deduped["success"] == 1).sum())
         per_class = min(d_neg, d_pos, self.MAX_BALANCED_PER_CLASS)
         if per_class < self.MIN_SAMPLES_PER_CLASS:
             raise ValidationError(
@@ -365,29 +371,40 @@ class GraspMLService:
         return gripper_type, object_type
 
     def inspect_dataset(self, dataset_key: str, sqlite_df: pd.DataFrame) -> dict[str, Any]:
-        """Inspect sample readiness and class balance in SQLite."""
+        """Inspect deduplicated unique sample readiness and class balance in SQLite."""
         g_type, o_type = self.parse_dataset_key(dataset_key)
-        pos = int((sqlite_df["success"] == 1).sum()) if len(sqlite_df) else 0
-        neg = int((sqlite_df["success"] == 0).sum()) if len(sqlite_df) else 0
+        if sqlite_df.empty:
+            raw_pos = raw_neg = pos = neg = 0
+        else:
+            _, raw_pos, raw_neg, pos, neg = _clean_and_dedupe_poses(sqlite_df)
         req = GraspMLClassifier.MIN_SAMPLES_PER_CLASS
         ready = min(pos, neg) >= req
         missing_pos = max(0, req - pos)
         missing_neg = max(0, req - neg)
         pair_txt = f"{g_type} + {o_type}"
-        status_txt = (
-            "Ready to train"
-            if ready
-            else f"Insufficient data: need at least {req} Success and {req} Failed "
-                 f"(missing {missing_pos} Success, {missing_neg} Failed)"
-        )
+        if ready:
+            msg = f"{pair_txt}: {len(sqlite_df)} valid samples (Unique Success={pos}, Unique Failed={neg}) — Ready to train"
+        elif min(raw_pos, raw_neg) >= req:
+            msg = (
+                f"{pair_txt}: {len(sqlite_df)} rows ({pos} unique Success, {neg} unique Failed) — "
+                f"Insufficient unique poses: need >= {req} each "
+                f"(missing {missing_pos} Success, {missing_neg} Failed; try a different Random Seed)"
+            )
+        else:
+            msg = (
+                f"{pair_txt}: {len(sqlite_df)} valid samples (Unique Success={pos}, Unique Failed={neg}) — "
+                f"Insufficient data: need >= {req} each (missing {missing_pos} Success, {missing_neg} Failed)"
+            )
         return {
             "pairing": pair_txt,
             "total_rows": len(sqlite_df),
             "success_count": pos,
             "failure_count": neg,
+            "raw_success_count": raw_pos,
+            "raw_failure_count": raw_neg,
             "required_per_class": req,
             "ready": ready,
-            "message": f"{pair_txt}: {len(sqlite_df)} valid samples (Success={pos}, Failed={neg}) — {status_txt}",
+            "message": msg,
         }
 
     def train_from_sqlite(

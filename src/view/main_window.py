@@ -1392,8 +1392,7 @@ class MainWindow(QMainWindow):
             self.ml_trained_model_combo.blockSignals(False)
         self._on_trained_model_changed()
 
-    def _on_trained_model_changed(self) -> None:
-        self._ml_job_seq += 1
+    def _sync_trained_model_ui(self) -> None:
         model_id = self.ml_trained_model_combo.currentData()
         if not model_id:
             self.ml_test_btn.setEnabled(False)
@@ -1420,6 +1419,10 @@ class MainWindow(QMainWindow):
         else:
             self.ml_test_acc_lbl.setText("Prediction Accuracy: -- (ready to test)")
 
+    def _on_trained_model_changed(self) -> None:
+        self._ml_job_seq += 1
+        self._sync_trained_model_ui()
+
     def _set_ml_training_busy(self, busy: bool, *, succeeded: bool = False) -> None:
         self.ml_train_btn.setEnabled(not busy)
         self.ml_dataset_combo.setEnabled(not busy)
@@ -1445,10 +1448,18 @@ class MainWindow(QMainWindow):
             return
         if not info["ready"]:
             req = int(info.get("required_per_class", 120))
+            raw_pos = int(info.get("raw_success_count", info["success_count"]))
+            raw_neg = int(info.get("raw_failure_count", info["failure_count"]))
+            dedupe_note = (
+                "\nNote: Duplicate poses (e.g. from repeated seeds) are removed before training. "
+                "Collect more runs using a different Random Seed."
+                if min(raw_pos, raw_neg) >= req
+                else ""
+            )
             msg = (
-                f"Not enough valid data to train a model for {info['pairing']}.\n\n"
-                f"Current valid samples: Success = {info['success_count']}, Failed = {info['failure_count']}.\n"
-                f"Requirement: at least {req} successful and {req} failed valid grasps."
+                f"Not enough unique valid data to train a model for {info['pairing']}.\n\n"
+                f"Unique pose counts: Success = {info['success_count']}, Failed = {info['failure_count']}.\n"
+                f"Requirement: at least {req} unique successful and {req} unique failed grasps.{dedupe_note}"
             )
             self.controller.record_system_error(
                 "ML",
@@ -1504,7 +1515,7 @@ class MainWindow(QMainWindow):
 
     def _on_ml_train_failed(self, err_msg: str, token: int) -> None:
         self._set_ml_training_busy(False, succeeded=False)
-        self._on_trained_model_changed()
+        self._sync_trained_model_ui()
         if token != self._ml_job_seq:
             return
         self.ml_status_lbl.setText(f"Status: Error — {err_msg.splitlines()[0]}")
@@ -1578,7 +1589,7 @@ class MainWindow(QMainWindow):
     def _on_ml_test_failed(self, err_msg: str, token: int) -> None:
         self.ml_test_btn.setText("Test Model")
         self.ml_train_btn.setEnabled(True)
-        self._on_trained_model_changed()
+        self._sync_trained_model_ui()
         if err_msg != "ML test cancelled by user." and not getattr(
             self.ml_test_worker, "_controller_logged", False
         ):

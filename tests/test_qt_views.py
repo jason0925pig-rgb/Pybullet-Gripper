@@ -119,6 +119,17 @@ class QtViewsTests(unittest.TestCase):
             self.assertEqual(user_win.ml_train_btn.text(), "Train Model")
             self.assertEqual(user_win.ml_train_progress.value(), 1)
 
+            # Verify _on_ml_train_failed shows warning popup and updates status (does not swallow active job token)
+            fail_popups: list[tuple[str, str]] = []
+            QMessageBox.warning = lambda _p, title, text: fail_popups.append((title, text)) or QMessageBox.StandardButton.Ok  # type: ignore[method-assign]
+            try:
+                user_win._on_ml_train_failed("Unique pose check failed", user_win._ml_job_seq)
+            finally:
+                QMessageBox.warning = orig_warn  # type: ignore[method-assign]
+            self.assertEqual(len(fail_popups), 1)
+            self.assertIn("Error", user_win.ml_status_lbl.text())
+            self.assertIn("Unique pose check failed", fail_popups[0][1])
+
             self.assertFalse(user_win.ml_test_btn.isEnabled())
             user_win.show_page("ml")
             user_win.show_page("reports")

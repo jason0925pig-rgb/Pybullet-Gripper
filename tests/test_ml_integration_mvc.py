@@ -99,6 +99,42 @@ class MLIntegrationMVCTests(unittest.TestCase):
             with self.assertRaisesRegex(ValidationError, "120 successful and 120 failed"):
                 ctrl.train_ml_model("sqlite:kuka_pr2:cube_small", "random_forest")
 
+            # Seed 110 unique per class plus 25 duplicate poses so raw >= 120 while unique < 120
+            self._seed_balanced_sqlite_records(
+                ctrl, u, n_per_class=110, gripper_type="kuka_leap", object_type="cube_small"
+            )
+            existing = ctrl.get_grasp_records(
+                scope="mine", gripper_type="kuka_leap", object_type="cube_small"
+            )
+            dups = []
+            for label in (0, 1):
+                for src in [r for r in existing if r.success == label][:25]:
+                    dups.append(
+                        GraspRecord(
+                            id=new_uuid(),
+                            run_id=src.run_id,
+                            user_id=src.user_id,
+                            gripper_type=src.gripper_type,
+                            object_type=src.object_type,
+                            arm_base_index=src.arm_base_index,
+                            arm_reachable=src.arm_reachable,
+                            x=src.x,
+                            y=src.y,
+                            z=src.z,
+                            roll=src.roll,
+                            pitch=src.pitch,
+                            yaw=src.yaw,
+                            success=src.success,
+                            failure_reason=src.failure_reason,
+                        )
+                    )
+            ctrl.local_db.upsert_grasp_records(dups)
+            dup_summary = ctrl.get_ml_dataset_summary("sqlite:kuka_leap:cube_small")
+            self.assertFalse(dup_summary["ready"])
+            self.assertEqual(dup_summary["raw_success_count"], 135)
+            self.assertEqual(dup_summary["success_count"], 110)
+            self.assertIn("Insufficient unique poses", dup_summary["message"])
+
     def test_train_all_families_and_test_pre_closure_and_worker_cli(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             ctrl = self._make_controller(tmp)

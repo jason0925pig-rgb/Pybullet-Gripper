@@ -129,7 +129,7 @@ class PR2Gripper(BaseGripper):
     OPEN_JOINT_POSITIONS = (0.550569, 0.0, 0.549657, 0.0)
     CLOSE_TARGET = 0.0
     OPEN_TARGET = 0.54
-    JOINT_FORCE = 10.0
+    JOINT_FORCE = 40.0
 
     spec = GripperSpec(
         gripper_type="kuka_pr2",
@@ -141,7 +141,7 @@ class PR2Gripper(BaseGripper):
         tool_center_local=(0.316, 0.0, 0.0),
         demo_init_pos=(0.0, 0.0, 0.6),
         demo_init_euler=(0.0, math.pi / 2.0, 0.0),
-        demo_r_min=0.33,
+        demo_r_min=0.315,
         demo_r_max=0.60,
         demo_min_cos_t=0.0,
         demo_constraint_force=50.0,
@@ -249,7 +249,7 @@ class LeapHandGripper(BaseGripper):
         0.0, 1.0, 1.0, 1.0,
         1.68, 0.43, 1.70, -0.94,
     ]
-    JOINT_FORCE = 0.95
+    JOINT_FORCE = 2.0
 
     spec = GripperSpec(
         gripper_type="kuka_leap",
