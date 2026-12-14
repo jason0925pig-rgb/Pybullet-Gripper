@@ -112,7 +112,7 @@ Attempts marked `rejected_opening_error` are excluded from training and testing.
 The same protocol applies during independent evaluation. Version 1 uses the
 original `wsg_gripper.py` and remains available for historical tests.
 Keep `leap_gripper.py` available for shared sampling and collision checks.
-Use `run_cylinder_experiment.py` for collection through independent testing.
+Use `python -m experiments.run_cylinder_experiment` for collection through independent testing.
 
 ## LEAP Hand pilot
 

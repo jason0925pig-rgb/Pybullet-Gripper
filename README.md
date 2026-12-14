@@ -5,10 +5,27 @@ PR2/cube (0.32 m endpoint) and WSG-50/cylinder. Each classifier uses the measure
 finger closure to predict whether the object will remain stable after lifting.
 `main.py` opens the PyQt mock interface.
 
-**Historical PR2 results (0.33 m).** The [30-grasp comparison](output/independent_comparison_pr2_cube_v1_seed9002/test_predictions.csv)
-shows what each saved classifier predicted and what happened in the simulator.
-The [experiment report](docs/ML_EXPERIMENT_REPORT.md) explains the scores and
-how to reproduce them.
+## Runtime map
+
+GUI developers only need [ml_api.py](ml_api.py). For simulation output formats,
+see the [collection guide](ML_DATA_COLLECTION.md).
+
+```mermaid
+flowchart LR
+    A["PR2 or WSG-50 v2"] --> B["Raw batch"]
+    B --> C["prepare_training_data"]
+    C -->|dataset_id| D["train_model"]
+    E["list_models"] -->|model_id| D
+    D -->|model_run_id| F["test_model"]
+    F --> G["Independent grasps and accuracy"]
+```
+
+| Module | Responsibility |
+| --- | --- |
+| [prepare_dataset.py](prepare_dataset.py) | Verify batch provenance, balance labels and load the saved dataset. |
+| [ml_training.py](ml_training.py) | Split data, build classifiers, compare candidates and score predictions. |
+| [run_independent_test.py](run_independent_test.py) | Reload a fitted model and predict before finger closure on new trials. |
+| [experiments/](experiments/README.md) | Offline comparisons, diagnostics and historical replay instructions. |
 
 ## Current six-model benchmark
 
@@ -18,18 +35,32 @@ Run both collectors, balance each dataset, train the three GUI choices and
 test each trio on the same 100 fresh grasps. Use a new directory under `output/`.
 
 ```bash
-python benchmark_models.py --current --output output/integration_recheck
+python -m experiments.benchmark_models --current --output output/integration_recheck
 ```
 
 ## ML API for the GUI
 
-Import the four functions from [ml_api.py](ml_api.py). This example uses
-the bundled WSG-50 simulation in `output/integration_v1/wsg/`.
-Pass the directory ID supplied by the controller after collection finishes.
-It must contain `config.json`, `grasps.csv` and `attempts.csv` from one run.
-For the current prepared datasets, pass `integration_v1/pr2/balanced` or
-`integration_v1/wsg/balanced` directly to `train_model`. For new WSG batches
-import `WSGHand` from `wsg_gripper_v2`. The original collector is for historical runs.
+### Simulation handoff
+
+Use `PR2Hand` from `pr2_gripper` for the cube or `WSGHand` from
+`wsg_gripper_v2` for the cylinder. Call `run_demo(n_samples=..., output_dir=...)`
+with a fresh folder under `output/` and record the seed. Wait for the call to
+return before passing the folder ID (relative to `output/`) to ML.
+
+- Keep `config.json`, `attempts.csv` and `grasps.csv` together from one run.
+  The controller should pass the directory ID without rewriting the files.
+- Each completed grasp contributes one row in attempt order, with columns
+  `x,y,z,roll,pitch,yaw,success`. Measure the gripper relative to the object
+  after approach settling and before closure (meters and radians). Only the
+  last column comes from the lift test.
+- The bundled PR2 and WSG batches contain 500 and 700 completed grasps,
+  respectively. A fresh batch needs at least 120 of each label. If short,
+  show the reported counts and collect a larger batch with a new seed.
+
+### Controller workflow
+
+The example uses the bundled WSG batch. To skip preparation, pass
+`integration_v1/pr2/balanced` or `integration_v1/wsg/balanced` to `train_model`.
 
 ```python
 from ml_api import list_models, prepare_training_data, train_model, test_model
@@ -60,7 +91,45 @@ Store the returned `model_run_id` in the GUI controller when training succeeds.
 The Test button uses that ID to reload the exact fitted model and select its
 gripper/object pair, even if the user has trained several models.
 Preparation, training and testing are synchronous. Call them from a worker thread
-to keep the PyQt window responsive.
+to keep the PyQt window responsive. Serialize simulation jobs and update widgets
+via signals on the GUI thread. Clear the active run and disable Test when
+the dataset, pairing or algorithm changes, on logout, or when retraining starts.
+Enable Test only after a successful fit or explicit selection of a saved run.
+Ignore late worker results if the user or selection has changed.
+
+Run `python -m unittest discover -s tests -p test_ml_api.py` from the repository
+root to verify the handoff without launching the GUI. Tests use temporary runs.
+
+### Read saved results
+
+The controller first obtains IDs the signed-in user may access from the
+application's storage layer. The ML functions below read local artifacts by
+ID. They do not provide authentication, ownership checks or user listings.
+Use the IDs from the previous example, or restore them from storage.
+
+```python
+from ml_api import get_dataset_details, get_model_details, get_test_history
+
+model = get_model_details(model_run_id)
+dataset = get_dataset_details(model["dataset_id"])
+print(dataset["pairing"], dataset["class_counts"], dataset["feature_columns"])
+print(model["candidate"], model["classifier_params"], model["validation_accuracy"])
+
+for test in get_test_history(model_run_id):
+    print(test["test_id"], test["n_trials"], test["accuracy"],
+          test["physical_grasp_success_rate"])
+```
+
+| Query | Return value |
+| --- | --- |
+| `get_dataset_details(dataset_id)` | Verified prepared dataset ID, pairing, source and selected row counts, label counts and ordered input columns. |
+| `get_model_details(model_run_id)` | Training response plus UTC `trained_at` and `classifier_params`. These fields are `None` for older runs. The estimator file is checked without loading it. |
+| `get_test_history(model_run_id)` | Completed tests sorted by test ID, not by time. Each entry includes run and test IDs, seed, output path, trial count, accuracy, success precision/recall/F1, confusion counts and physical grasp success rate. An untested run returns `[]`. |
+
+Keep the three identifiers distinct. `model_id` selects an algorithm,
+`model_run_id` identifies one fit, and `test_id` identifies one evaluation.
+Handle missing local files (`FileNotFoundError`) separately from invalid IDs
+or inconsistent records (`ValueError`). Use a worker for disk reads and hash checks.
 
 ## Quick start
 
@@ -72,7 +141,7 @@ pandas 2.3.1, scikit-learn 1.6.1 and joblib 1.5.1. Plotting uses Matplotlib
 **Inspect the data used for the ML experiments.**
 
 ```bash
-python inspect_dataset.py output/pr2_cube_v2/balanced/development.csv
+python inspect_dataset.py output/integration_v1/pr2/balanced/development.csv
 ```
 
 Expect 240 rows, six pose features, and 120 samples per class. Label `0`
@@ -86,92 +155,6 @@ See the [simulation and pose data guide](ML_DATA_COLLECTION.md) for details.
 ```bash
 python pr2_gripper.py --direct --samples 5 --seed 42 --output output/quick_start_recheck
 ```
-
-**Replay 10 historical model predictions (0.33 m).** This loads the saved logistic regression
-model and repeats the recorded seed-9001 test. The terminal shows the predicted
-and actual outcome for each grasp. Expect 10 valid attempts and 8 correct
-predictions in the tested environment. Use a fresh output directory if you
-repeat the command.
-
-```bash
-python run_independent_test.py --cohort output/dev_pr2_cube_v1_manifest.json --search output/cv_pr2_cube_v1_seed42 --samples 10 --seed 9001 --output output/quick_prediction_recheck
-```
-
-Open `output/quick_prediction_recheck/test_predictions.csv` for each pose and
-its prediction. See `test_summary.json` in the same directory for accuracy.
-
-## PR2 cube workflow
-
-The approach radius spans 0.33 to 0.60 m. The final base-to-cube distance
-defaults to 0.32 m and can be set independently with `pr2_gripper.py --endpoint`.
-The first command collects, trains and tests the current cube configuration.
-The second repeats the sampling comparison and the seed-10433 confirmation
-(100 pre-closure predictions per shape and endpoint, four conditions).
-
-```bash
-python run_pr2_experiment.py --output output/pr2_cube_v2_recheck
-python evaluate_pr2_sampling.py --output output/pr2_sampling_recheck
-```
-
-The confirmation table is `confirmation_seed10433.csv` in the comparison
-directory. The original `version1_gripper` remains available for archived runs.
-
-## First-round ML workflow (historical)
-
-Start here if you are onboarding to the ML work. The arrows show how the
-main scripts pass data and saved models through the command-line demo.
-
-```mermaid
-flowchart TD
-    collect["version1_gripper — Sample and simulate grasps"]
-    prepare["prepare_dataset.py — Verify and balance the records"]
-    baseline["train_baseline.py — Freeze the split and train baselines"]
-    tune["tune_models.py — Compare settings and save selected models"]
-    validate["evaluate_selected.py — Score a saved model on validation rows"]
-    test["run_independent_test.py — Predict and execute new grasps"]
-
-    collect -->|"Labeled poses"| prepare
-    prepare -->|"Balanced data"| baseline
-    baseline -->|"Frozen split"| tune
-    tune --> validate
-    tune --> test
-```
-
-`run_independent_test.py` reuses the simulator in `version1_gripper`.
-It predicts before finger closure and scores the prediction after the lift.
-
-For the **historical PR2 experiment**, see the
-[balanced dataset](output/dev_pr2_cube_v1_balanced240/development.csv) and the
-[comparison results](output/independent_comparison_pr2_cube_v1_seed9002/test_summary.json).
-Read the training scripts when you need to retrain, check the split, or change
-the model settings.
-
-## Supporting ML files
-
-These scripts explain or extend the first-round experiments. The raw-pose
-workflow above can run without reproducing these experiments.
-
-| File | When to open it |
-| --- | --- |
-| [diagnose_models.py](diagnose_models.py) | Check which poses the models misclassified. This module also provides shared experiment settings for the analysis scripts and pipeline training. |
-| [plot_learning_curves.py](plot_learning_curves.py) | Check how scores changed with the number of training samples. |
-| [compare_pose_features.py](compare_pose_features.py), [train_pose_pipeline.py](train_pose_pipeline.py) | Reproduce the raw-angle vs. sin/cos experiment or train a new sin/cos pipeline. The saved sin/cos model uses `encode_angles` from the comparison module at prediction time. |
-
-## WSG-50 and cylinder
-
-Run the default cylinder experiment in a fresh directory. It collects 700 valid
-grasps, balances the dataset, trains and validates a classifier, then runs 30
-independent tests. The second command tests the historical 1.5 N reference model across
-nine force and mass settings.
-
-```bash
-python run_cylinder_experiment.py --output output/wsg50_cylinder_v2_recheck
-python evaluate_wsg_robustness.py --output output/wsg50_robustness_recheck
-```
-
-For independent testing of a newly trained model, use the GUI API above.
-For historical LEAP experiments use `run_cylinder_experiment.py --leap`
-with a fresh `--output` directory. See the [collection guide](ML_DATA_COLLECTION.md).
 
 ## Shared checks and other team files
 

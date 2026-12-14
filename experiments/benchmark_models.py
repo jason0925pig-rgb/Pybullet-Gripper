@@ -7,9 +7,9 @@ from pathlib import Path
 import pandas as pd
 
 from ml_api import OUTPUT, RUNS, _register_batch, list_models, train_model
-from prepare_dataset import prepare_dataset
+from ml_training import evaluate, make_split
+from prepare_dataset import load_development, prepare_dataset
 from run_independent_test import load_frozen_model, run_test
-from train_baseline import evaluate, load_development, make_split
 
 
 def benchmark(dataset, seed, folder):

@@ -10,10 +10,11 @@ import numpy as np
 import pandas as pd
 import pybullet as p
 
-from artifact_paths import artifact_key
+from artifact_paths import ROOT, artifact_key, sha256
+from inspect_dataset import FEATURE_COLUMNS
+from ml_training import evaluate
 from prepare_dataset import load_cohort
 from pr2_gripper import PR2Hand
-from train_baseline import FEATURE_COLUMNS, ROOT, evaluate, sha256
 
 COLLECTOR_PATH = ROOT / "version1_gripper"
 DEFAULT_SEARCH_DIR = ROOT / "output/cv_pr2_cube_v1_seed42"

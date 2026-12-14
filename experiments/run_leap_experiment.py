@@ -1,7 +1,7 @@
 """Compatibility entry point for historical LEAP experiments."""
 
 from leap_gripper import LeapHand
-from run_cylinder_experiment import main, run_cylinder_experiment
+from .run_cylinder_experiment import main, run_cylinder_experiment
 
 
 def run_experiment_for_leap(output, reuse_raw=False, *, hand_class=LeapHand):

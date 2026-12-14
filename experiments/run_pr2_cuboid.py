@@ -4,7 +4,7 @@ import argparse
 from pathlib import Path
 
 from run_independent_test import PR2CuboidHand
-from run_pr2_experiment import collect, compare
+from .run_pr2_experiment import collect, compare
 
 
 if __name__ == "__main__":

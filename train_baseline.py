@@ -1,9 +1,7 @@
 """Run a fixed, reproducible offline grasp-classification baseline experiment."""
 
 import argparse
-import contextlib
 import importlib.metadata
-import io
 import json
 from pathlib import Path
 import platform
@@ -13,58 +11,15 @@ import numpy as np
 import pandas as pd
 from sklearn.dummy import DummyClassifier
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import accuracy_score, confusion_matrix, precision_recall_fscore_support
-from sklearn.model_selection import train_test_split
+from sklearn.metrics import accuracy_score
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.tree import DecisionTreeClassifier
 
 from artifact_paths import ROOT, artifact_key, sha256
-from inspect_dataset import FEATURE_COLUMNS, inspect_dataset
-
-
-def load_development(directory):
-    """Read the frozen development artifact and check its provenance contract."""
-    directory = Path(directory)
-    manifest_path = directory / "dataset_manifest.json"
-    manifest = json.loads(manifest_path.read_text())
-    if manifest["role"] != "development_only":
-        raise ValueError("This entry expects a development-only dataset.")
-    fingerprints = {artifact_key(manifest_path): sha256(manifest_path)}
-    for name, digest in manifest["output_hashes"].items():
-        path = directory / name
-        if sha256(path) != digest:
-            raise ValueError(f"Dataset artifact hash mismatch: {path}")
-        fingerprints[artifact_key(path)] = digest
-    for name, digest in manifest["source_hashes"].items():
-        if sha256(name) != digest:
-            raise ValueError(f"Raw source hash mismatch: {name}")
-        fingerprints[artifact_key(ROOT / name)] = digest
-    with contextlib.redirect_stdout(io.StringIO()):
-        X, y = inspect_dataset(directory / "development.csv")
-    provenance = pd.read_csv(directory / "provenance.csv")
-    if len(provenance) != len(X) or len(X) != manifest["selected_rows"]:
-        raise ValueError("Dataset/provenance row counts disagree.")
-    if not np.array_equal(provenance.dataset_row_number, np.arange(1, len(X) + 1)):
-        raise ValueError("Provenance is not in dataset row order.")
-    if provenance[["run_id", "attempt_id", "pose_group_id"]].isna().any().any():
-        raise ValueError("Provenance keys or pose groups are missing.")
-    if provenance.duplicated(["run_id", "attempt_id"]).any():
-        raise ValueError("Repeated source trials must be resolved before splitting.")
-    if set(y) != {0, 1}:
-        raise ValueError("Both classes are required for this experiment.")
-    return X, y, provenance, manifest, fingerprints
-
-
-def make_split(y, provenance, seed=42):
-    """Use one stratified 80/20 split; reject pose-group leakage explicitly."""
-    train, validation = train_test_split(
-        np.arange(len(y)), test_size=0.2, random_state=seed, stratify=y)
-    train_groups = set(provenance.iloc[train].pose_group_id)
-    validation_groups = set(provenance.iloc[validation].pose_group_id)
-    if train_groups & validation_groups:
-        raise ValueError("Pose groups cross the split. A group-aware split is required.")
-    return train, validation
+from inspect_dataset import FEATURE_COLUMNS
+from ml_training import evaluate, make_split
+from prepare_dataset import load_development
 
 
 def make_models(seed=42):
@@ -78,17 +33,6 @@ def make_models(seed=42):
         "decision_tree": DecisionTreeClassifier(
             max_depth=3, min_samples_leaf=5, random_state=seed),
     }
-
-
-def evaluate(y_true, predictions):
-    """Report binary outcomes with class 1 as successful grasp."""
-    tn, fp, fn, tp = confusion_matrix(y_true, predictions, labels=[0, 1]).ravel()
-    precision, recall, f1, _ = precision_recall_fscore_support(
-        y_true, predictions, average="binary", pos_label=1, zero_division=0)
-    return {"accuracy": float(accuracy_score(y_true, predictions)),
-            "success_precision": float(precision), "success_recall": float(recall),
-            "success_f1": float(f1), "tn": int(tn), "fp": int(fp),
-            "fn": int(fn), "tp": int(tp)}
 
 
 def run_experiment(dataset_dir, output_dir, seed=42):

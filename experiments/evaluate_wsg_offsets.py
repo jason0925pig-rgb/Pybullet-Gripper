@@ -9,8 +9,8 @@ import pandas as pd
 import pybullet as p
 
 from ml_api import list_models
-from train_baseline import FEATURE_COLUMNS, evaluate, make_split
-from tune_models import candidates, compare_candidates
+from inspect_dataset import FEATURE_COLUMNS
+from ml_training import candidates, compare_candidates, evaluate, make_split
 from wsg_gripper import WSGHand
 
 

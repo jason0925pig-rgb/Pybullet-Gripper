@@ -162,7 +162,7 @@ current cylinder and require new validation if the asset changes.
 Run the full LEAP workflow with a fresh directory:
 
 ```bash
-python run_leap_experiment.py --output output/leap_cylinder_v1_recheck
+python -m experiments.run_leap_experiment --output output/leap_cylinder_v1_recheck
 ```
 
 ### LEAP angle encoding follow-up
@@ -194,7 +194,7 @@ shows why those labels are failures even though both cylinders cleared the floor
 [Held-out predictions](../output/leap_angle_ablation_v1/held_out_predictions.csv)
 
 ```bash
-python evaluate_leap_angles.py --output output/leap_angle_ablation_v1_recheck
+python -m experiments.evaluate_leap_angles --output output/leap_angle_ablation_v1_recheck
 ```
 
 ### LEAP pre-closure geometry follow-up
@@ -231,7 +231,7 @@ The 48-row outer validation set and the independent results were left in place.
 [Paired predictions](../output/leap_geometry_ablation_v1/paired_predictions.csv)
 
 ```bash
-python evaluate_leap_geometry.py --output output/leap_geometry_ablation_v1_recheck
+python -m experiments.evaluate_leap_geometry --output output/leap_geometry_ablation_v1_recheck
 ```
 
 ## Reproduce or replay

@@ -87,6 +87,39 @@ def load_cohort(manifest_path, root=ROOT):
     return records, fingerprints, cohort["pairing"]
 
 
+def load_development(directory):
+    """Read the frozen development artifact and check its provenance contract."""
+    directory = Path(directory)
+    manifest_path = directory / "dataset_manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    if manifest["role"] != "development_only":
+        raise ValueError("This entry expects a development-only dataset.")
+    fingerprints = {artifact_key(manifest_path): sha256(manifest_path)}
+    for name, digest in manifest["output_hashes"].items():
+        path = directory / name
+        if sha256(path) != digest:
+            raise ValueError(f"Dataset artifact hash mismatch: {path}")
+        fingerprints[artifact_key(path)] = digest
+    for name, digest in manifest["source_hashes"].items():
+        if sha256(name) != digest:
+            raise ValueError(f"Raw source hash mismatch: {name}")
+        fingerprints[artifact_key(ROOT / name)] = digest
+    with contextlib.redirect_stdout(io.StringIO()):
+        X, y = inspect_dataset(directory / "development.csv")
+    provenance = pd.read_csv(directory / "provenance.csv")
+    if len(provenance) != len(X) or len(X) != manifest["selected_rows"]:
+        raise ValueError("Dataset/provenance row counts disagree.")
+    if not np.array_equal(provenance.dataset_row_number, np.arange(1, len(X) + 1)):
+        raise ValueError("Provenance is not in dataset row order.")
+    if provenance[["run_id", "attempt_id", "pose_group_id"]].isna().any().any():
+        raise ValueError("Provenance keys or pose groups are missing.")
+    if provenance.duplicated(["run_id", "attempt_id"]).any():
+        raise ValueError("Repeated source trials must be resolved before splitting.")
+    if set(y) != {0, 1}:
+        raise ValueError("Both classes are required for this experiment.")
+    return X, y, provenance, manifest, fingerprints
+
+
 def pose_groups(records, position_tolerance=0.001, angle_tolerance=np.pi / 180):
     """Group nearby poses using translation and quaternion angular distance.
 

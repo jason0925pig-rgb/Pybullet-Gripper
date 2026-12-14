@@ -13,7 +13,9 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 from sklearn.base import clone
+from sklearn.ensemble import RandomForestClassifier
 from sklearn.model_selection import StratifiedKFold
+from sklearn.tree import DecisionTreeClassifier
 
 ROOT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(ROOT)] + sys.path):
@@ -85,7 +87,7 @@ class TuningTests(unittest.TestCase):
             self.assertFalse(metadata["outer_validation_evaluated"])
             self.assertEqual(len(pd.read_csv(output / "cv_predictions.csv")), 192 * 3)
             bundle = tuning.joblib.load(output / "selected_training_model.joblib")
-            self.assertIsInstance(bundle["estimator"], tuning.DecisionTreeClassifier)
+            self.assertIsInstance(bundle["estimator"], DecisionTreeClassifier)
             self.assertEqual(bundle["candidate"], metadata["selected_candidate"])
 
     def test_unknown_family_is_rejected(self):
@@ -131,9 +133,9 @@ class TuningTests(unittest.TestCase):
             self.assertFalse(metadata["outer_validation_evaluated"])
             self.assertFalse(metadata["independent_test_performed"])
             bundle = tuning.joblib.load(output / "selected_training_model.joblib")
-            self.assertIsInstance(bundle["estimator"], tuning.RandomForestClassifier)
+            self.assertIsInstance(bundle["estimator"], RandomForestClassifier)
             self.assertEqual(len(bundle["estimator"].estimators_), 100)
-            with patch.object(tuning.RandomForestClassifier, "fit",
+            with patch.object(RandomForestClassifier, "fit",
                               side_effect=AssertionError("Evaluation must not fit")):
                 _, evaluated = evaluate_selected(dataset, baseline, output,
                                                 Path(directory) / "validation")
@@ -152,7 +154,7 @@ class TuningTests(unittest.TestCase):
             fitted.append(estimator)
             return estimator
 
-        with patch.object(tuning, "clone", side_effect=capture):
+        with patch("ml_training.clone", side_effect=capture):
             tuning.compare_candidates(self.X, self.y, self.provenance)
         splits = list(StratifiedKFold(5, shuffle=True, random_state=42).split(self.X, self.y))
         pipelines = [model for model in fitted if hasattr(model, "named_steps")]

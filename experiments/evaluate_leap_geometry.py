@@ -9,10 +9,10 @@ import pandas as pd
 import pybullet as p
 
 from artifact_paths import ROOT, sha256
-from evaluate_leap_angles import CV_SEED, DEVELOPMENT, compare_encodings, load_training, write_json
+from .evaluate_leap_angles import CV_SEED, DEVELOPMENT, compare_encodings, load_training, write_json
 from leap_gripper import LeapHand
-from train_baseline import FEATURE_COLUMNS
-from tune_models import candidates
+from inspect_dataset import FEATURE_COLUMNS
+from ml_training import candidates
 
 
 CLEARANCE_LINKS = {
