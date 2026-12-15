@@ -1,83 +1,58 @@
-# GraspLab - COMP0213 Robotic Grasping Studio
+# GraspLab
 
-Model-View-Controller (MVC) PyQt6 application integrating a 7-DoF **KUKA iiwa** arm with two interchangeable end-effectors (**PR2 Gripper** and **16-DoF LEAP Hand**), dual persistence (**local SQLite + Supabase Auth/Postgres**), administrator audit tooling, and an integrated **scikit-learn Machine Learning training & unseen simulation testing** pipeline.
+### COMP0213 — Object-Oriented Programming for Robotics and AI
 
-## Architecture & Directory Layout
+GraspLab is a robotic grasping simulation and machine learning application developed as part of the COMP0213 coursework at University College London (UCL).
 
-```text
-Project/
-├── src/
-│   ├── main.py                  # Entry point (--GUI, --recovery, --replay-id, workers)
-│   ├── controller/
-│   │   └── app_controller.py    # MVC controller coordinating views and model services
-│   ├── model/
-│   │   ├── entities.py          # UserProfile, AuthSession, SimulationRun, GraspRecord, MLModelRecord
-│   │   ├── objects.py           # Abstract BaseObject -> CubeObject, CylinderObject
-│   │   ├── grippers.py          # Abstract BaseGripper -> PR2Gripper, LeapHandGripper
-│   │   ├── kuka_arm.py          # KukaArmRig: flush flange mounting + 4-base IK reachability
-│   │   ├── simulator.py         # GraspSimulator: headless collector (>3s hold), live preview & replay
-│   │   ├── database.py          # Local SQLite persistence & offline credential cache (data/grasplab.db)
-│   │   ├── supabase_client.py   # Supabase Auth (GoTrue) + PostgREST client
-│   │   ├── auth_service.py      # Email/password registration, login, offline fallback, admin recovery
-│   │   ├── sync_repository.py   # Bidirectional SQLite <-> Supabase sync & RBAC scoping
-│   │   ├── ml_interface.py      # BaseGraspClassifier & MLTrainingResult abstract contract
-│   │   └── ml_service.py        # Pose-group deduplicated CV training & unseen PyBullet testing
-│   ├── view/
-│   │   ├── login_view.py        # Login, registration, and About/FAQ dialog
-│   │   └── main_window.py       # Dashboard, Simulation+3D Plot, Dataset+Replay, ML Tabs, Reports, Admin, Q&A
-│   └── utils/
-│       ├── config.py            # Public Supabase client defaults, .env overrides, URDF asset resolution
-│       ├── exceptions.py        # Domain exception hierarchy
-│       ├── plotting.py          # Matplotlib 3D barbed-arrow grasp direction visualization (Line3DCollection)
-│       └── transforms.py        # 3D rigid transform and quaternion utilities
-├── urdf/
-│   ├── grippers/leap_hand/      # LEAP Hand URDF and STL meshes
-│   └── objects/                 # grasp_cylinder.urdf
-├── supabase/migrations/         # PostgreSQL schema and Row Level Security policies
-├── tests/                       # Automated unit and integration tests
-├── requirements.txt
-└── .env.example
-```
+The project explores how robotic grasping can be simulated and predicted using Python. By combining PyBullet simulation with machine learning, GraspLab allows users to generate grasp attempts, collect experimental data and predict whether a grasp is likely to succeed.
 
-## Setup
+## Project Overview
 
-1. Activate the project Conda/virtual environment and install dependencies:
+Robotic grasping allows robots to interact with and manipulate objects in their environment. However, finding a stable grasp is not always straightforward, as the outcome can depend on the position and orientation of the gripper and the object being grasped.
 
-   ```powershell
-   conda activate oop
-   pip install -r requirements.txt
-   ```
+GraspLab approaches this problem by generating different grasp configurations for objects such as cubes, cylinders and spheres. Each attempt is tested in PyBullet, where the gripper approaches the object, attempts to grasp it and performs a lifting test.
 
-2. Optional cloud override:
-   No `.env` file is required out of the box: GraspLab defaults to the project's shared Supabase endpoint and client Publishable Key (protected server-side by Row Level Security and JWT authentication). You may optionally copy `.env.example` to `.env` to override credentials or set `SUPABASE_URL=` / `SUPABASE_KEY=` empty for offline-only SQLite mode. Never commit `.env`.
+The resulting data can then be used to train machine learning models to predict the success or failure of new grasp configurations.
 
-## Running the Application
+## Graphical User Interface
 
-* **Standard GUI mode** (Sign In / Register / Simulation / Dataset / ML Training & Testing / Admin Console):
+The graphical user interface was developed using PyQt6 and Qt Designer, allowing users to access the main features without running separate Python scripts.
 
-  ```powershell
-  python -m src.main --GUI
-  ```
+After logging in or creating an account, users can navigate between the Dashboard, Simulation, Dataset, Machine Learning, Reports and Q&A pages.
 
-* **Administrator Recovery mode** (CLI login directly into the Admin Console):
+The interface allows users to run grasp simulations, review collected data, train and test machine learning models, and view experimental results.
 
-  ```powershell
-  python -m src.main --recovery jason0925pig@gmail.com <your_password>
-  ```
+## Software Architecture
 
-* **3D Replay of a specific saved grasp record**:
+GraspLab follows the Model-View-Controller (MVC) architectural pattern, separating the graphical interface from simulation, machine learning and data management.
 
-  ```powershell
-  python -m src.main --replay-id <record_uuid>
-  ```
+This structure allows different components to be developed, tested and maintained independently.
 
-## Running Automated Tests
+## Technologies Used
 
-```powershell
-python -m unittest discover -s tests -v
-```
+The project was developed in Python using PyBullet for robotic simulation, PyQt6 for the graphical interface, scikit-learn for machine learning, and pandas and NumPy for data processing.
 
-## Team Workload Summary (COMP0213 Group 10)
+SQLite is used for local data storage, while Supabase supports cloud-based data synchronisation.
 
-* OOP Robot Arm & Gripper Integration (`kuka_arm`, `grippers`, `objects`, `simulator`), PyQt6 MVC Views, SQLite + Supabase Auth/RLS Sync, & Integration: Implemented in `src/` and `supabase/`.
-* Grasp Classification Pipeline (`LogisticRegression`, `DecisionTreeClassifier`, `RandomForestClassifier`, and `SVC` (`RBF SVM`) with pose-group deduplicated 5-fold CV, >= 120 samples/class balance threshold, selectable simulation runs, optional custom model naming, and unseen PyBullet evaluation): Implemented in `src/model/ml_service.py` and `src/view/main_window.py`.
+## Installation
+
+Download or clone the repository from GitHub and open the project folder in VS Code or another Python development environment.
+
+Install the required dependencies using:
+
+`pip install -r requirements.txt`
+
+## Running GraspLab
+
+To launch the graphical interface, run the following command from the project directory:
+
+`python -m src.main --GUI`
+
+The application will open the login window, where users can sign in or register an account. After logging in, the main application window will appear, providing access to the simulation, dataset and machine learning features.
+
+## Division of Labor
+
+Jason: Robot Arm(Bonus) + Controller + Supabase(SQL)(Bonus)
+Jenny: View
+Summer: Machine Learning in Model
+Dylan: Simulation in Model
