@@ -135,7 +135,7 @@ class StorageAndMVCTests(unittest.TestCase):
         return ctrl
 
     def test_registration_isolation_cross_device_sync_and_admin_access(self) -> None:
-        # 1. Register regular user and save a grasp record
+        # Register regular user and save a grasp record
         sess_user, _ = self.ctrl.register("alice@ucl.ac.uk", "secret123", "Alice")
         self.assertFalse(sess_user.user.is_admin)
 
@@ -172,7 +172,7 @@ class StorageAndMVCTests(unittest.TestCase):
         with self.assertRaises(PermissionDeniedError):
             self.ctrl.get_admin_overview()
 
-        # 2. Cross-device login: brand new empty SQLite DB on device 2
+        # Cross-device login with a brand-new SQLite DB on device 2
         device2 = self._make_controller(Path(self.tmp.name) / "device2" / "grasplab.db")
         sess_user2, _ = device2.login("alice@ucl.ac.uk", "secret123")
         pulled = device2.get_grasp_records(scope="mine")
@@ -187,7 +187,7 @@ class StorageAndMVCTests(unittest.TestCase):
         csv_out = device2.export_dataset_csv(Path(self.tmp.name) / "export.csv")
         self.assertTrue(csv_out.is_file())
 
-        # 3. Register admin account (jason0925pig@gmail.com) on fresh DB -> sees Alice's data
+        # Register admin account on fresh DB and verify global visibility
         admin_ctrl = self._make_controller(Path(self.tmp.name) / "admin_dev" / "admin.db")
         sess_admin, _ = admin_ctrl.register("jason0925pig@gmail.com", "AdminPass123", "Jason")
         self.assertTrue(sess_admin.user.is_admin)
@@ -241,7 +241,7 @@ class StorageAndMVCTests(unittest.TestCase):
             self.assertFalse(offline_cfg.supabase_enabled)
 
     def test_error_logging_sanitization_and_mvc_filtering(self) -> None:
-        # 1. Secret sanitizer redacts tokens, passwords, and API keys
+        # Secret sanitizer redacts tokens, passwords, and API keys
         raw_msg = "Auth header Bearer mytoken123 failed password=TopSecret99 sb_secret_abcDEF123"
         sanitized = sanitize_log_text(raw_msg)
         self.assertNotIn("mytoken123", sanitized)
@@ -251,11 +251,11 @@ class StorageAndMVCTests(unittest.TestCase):
         self.assertNotIn("password", cleaned_dict)
         self.assertNotIn("secret123", str(cleaned_dict["note"]))
 
-        # 2. Failed login logs auth_failed locally without leaking the attempted password
+        # Failed login logs auth_failed locally without leaking attempted password
         with self.assertRaises(AuthenticationError):
             self.ctrl.login("intruder@ucl.ac.uk", "SuperSecretPassword!")
 
-        # 3. Signed-in user runtime errors across Simulation, ML, Sync, and Replay
+        # Signed-in user runtime errors across Simulation, ML, Sync, and Replay
         self.ctrl.register("alice@ucl.ac.uk", "alicepass123", "Alice")
         with self.assertRaises(ValidationError):
             self.ctrl.run_simulation("bad_gripper", "cube_small", 5)
@@ -290,7 +290,7 @@ class StorageAndMVCTests(unittest.TestCase):
             self.assertNotIn("eyJhbGciOiJIUzI1NiJ9", summary)
             self.assertNotIn("sb_secret_xyz987", summary)
 
-        # 4. Admin can inspect cross-user and pre-login auth_failed logs on the shared local DB
+        # Admin can inspect cross-user and pre-login auth_failed logs on shared local DB
         self.ctrl.logout()
         self.ctrl.register("jason0925pig@gmail.com", "AdminPass123", "Jason")
         all_errors = self.ctrl.get_system_logs(scope="all", level_filter="ERROR")

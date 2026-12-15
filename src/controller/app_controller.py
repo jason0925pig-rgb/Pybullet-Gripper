@@ -48,9 +48,7 @@ class AppController:
             raise AuthenticationError("You must be signed in to perform this action.")
         return self.session
 
-    # ------------------------------------------------------------------
-    # Authentication & Session Lifecycle
-    # ------------------------------------------------------------------
+    # Authentication & session lifecycle
     def register(self, email: str, password: str, display_name: str = "") -> tuple[AuthSession, str]:
         """Register a new email+password account in Supabase and cache locally."""
         session = self.auth_service.register(email, password, display_name)
@@ -146,12 +144,10 @@ class AppController:
             self.auth_service.logout(self.session)
             self.session = None
 
-    # ------------------------------------------------------------------
-    # Simulation & Replay
-    # ------------------------------------------------------------------
+    # Simulation & replay
     @staticmethod
     def available_grippers() -> list[tuple[str, str]]:
-        """Return [(gripper_type, display_name), ...] — KUKA arm combos only."""
+        """Return [(gripper_type, display_name), ...] for KUKA-mounted grippers."""
         return [(key, cls.spec.display_name) for key, cls in GRIPPER_REGISTRY.items()]
 
     @staticmethod
@@ -215,9 +211,7 @@ class AppController:
             )
             raise
 
-    # ------------------------------------------------------------------
-    # Dataset, Reports, Admin & ML Hooks
-    # ------------------------------------------------------------------
+    # Dataset, reports, admin & ML queries
     def get_grasp_records(
         self,
         scope: str = "mine",
@@ -268,7 +262,7 @@ class AppController:
         gripper_type: str | None = None,
         object_type: str | None = None,
     ) -> pd.DataFrame:
-        """Provide clean 7-column DataFrame hook for teammate's ML module."""
+        """Return a 7-column pose/label DataFrame for ML training."""
         session = self._require_session()
         return self.repository.export_grasps_dataframe(
             session,

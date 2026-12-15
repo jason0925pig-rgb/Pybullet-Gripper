@@ -21,7 +21,7 @@ from src.utils.exceptions import GraspLabError
 
 def build_parser() -> argparse.ArgumentParser:
     """Create CLI argument parser supporting GUI, recovery, worker, and 3D replay modes."""
-    parser = argparse.ArgumentParser(description="GraspLab — COMP0213 MVC Application")
+    parser = argparse.ArgumentParser(description="GraspLab - COMP0213 MVC Application")
     parser.add_argument("--GUI", action="store_true", help="Launch PyQt6 GUI (default mode).")
     parser.add_argument(
         "--recovery",

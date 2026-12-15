@@ -412,7 +412,7 @@ class SyncRepository:
         token = session.access_token
         uid = session.user.id
 
-        # 1. Push local unsynced items belonging to current user
+        # Push local unsynced items belonging to current user
         unsynced_runs = self.local_db.get_unsynced_runs(uid)
         if unsynced_runs:
             self.supabase.upsert(
@@ -494,7 +494,7 @@ class SyncRepository:
             self.local_db.mark_synced("ml_models", [m.id for m in unsynced_models])
             result.pushed_models = len(unsynced_models)
 
-        # 2. Pull profiles (admin gets all profiles, user gets own profile)
+        # Pull profiles (admin gets all profiles, user gets own profile)
         profile_rows = self.supabase.select(
             "profiles",
             token,
@@ -511,7 +511,7 @@ class SyncRepository:
                 )
             )
 
-        # 3. Pull runs, grasps, logs, and ml_models (RLS scopes to own or all for admin)
+        # Pull runs, grasps, logs, and ml_models (RLS scopes to own or all for admin)
         run_rows = self.supabase.select(
             "simulation_runs", token, params={"order": "created_at.desc", "limit": "500"}
         )
@@ -612,9 +612,7 @@ class SyncRepository:
 
         return result
 
-    # ------------------------------------------------------------------
-    # Queries & Exports
-    # ------------------------------------------------------------------
+    # Queries & exports
     def get_grasp_records(
         self,
         session: AuthSession,

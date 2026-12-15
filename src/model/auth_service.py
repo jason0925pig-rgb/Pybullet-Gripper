@@ -222,7 +222,7 @@ class AuthService:
             self._record_auth_failure(ident, "admin_recovery", exc)
             raise exc
 
-        # 1. Explicit .env recovery override (useful if cloud is unreachable or emergency access needed)
+        # Explicit .env recovery override when cloud access is unavailable
         if (
             self.config.recovery_user
             and self.config.recovery_password
@@ -241,7 +241,7 @@ class AuthService:
             self._record_auth_log(session, "admin_recovery_login", {"method": "env_recovery"})
             return session
 
-        # 2. Normal admin email authentication (online Supabase or offline cache)
+        # Standard admin email authentication fallback
         session = self.login(ident, password)
         if not session.user.is_admin:
             exc = PermissionDeniedError(

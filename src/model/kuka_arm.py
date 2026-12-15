@@ -324,7 +324,7 @@ class KukaArmRig:
         assert self.arm_id is not None and self.gripper_id is not None
         self.set_base_candidate(base_index, client_id)
 
-        # 1. Check approach pose IK + clearance against floor and object
+        # Verify approach pose IK and clearance against floor and object.
         q_app, flange_app_tgt, flange_app_q = self.solve_ik_for_gripper(approach_pos, gripper_quat, client_id)
         self.apply_joint_positions_instant(q_app, client_id)
         flange_app_act, flange_app_act_q = self.flange_pose(client_id)
@@ -343,7 +343,7 @@ class KukaArmRig:
         if p.getClosestPoints(self.arm_id, object_id, 0.003, physicsClientId=client_id):
             return False, app_pos_err, "arm_object_collision"
 
-        # 2. Check grasp pose IK + floor clearance (arm must not hit floor)
+        # Verify final grasp pose IK and arm floor clearance.
         q_grasp, flange_grasp_tgt, flange_grasp_q = self.solve_ik_for_gripper(grasp_pos, gripper_quat, client_id)
         self.apply_joint_positions_instant(q_grasp, client_id)
         flange_grasp_act, flange_grasp_act_q = self.flange_pose(client_id)

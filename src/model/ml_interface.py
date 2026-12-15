@@ -1,4 +1,4 @@
-"""Abstract ML interface & DataFrame adapter reserved for teammate ML integration."""
+"""Abstract ML classifier contract and training result schema."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ class MLTrainingResult:
 
 
 class BaseGraspClassifier(ABC):
-    """Contract for scikit-learn grasp classifiers to be merged later."""
+    """Contract for scikit-learn grasp classifiers."""
 
     @abstractmethod
     def train(self, dataset: pd.DataFrame, **hyperparameters: Any) -> MLTrainingResult:

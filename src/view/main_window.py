@@ -1,4 +1,4 @@
-"""PyQt6 MainWindow styled after teammate's GraspLab light UI with Dashboard, Simulation+Plot, Dataset+Replay, ML Tabs, Reports, Admin, and Q&A."""
+"""PyQt6 MainWindow with Dashboard, Simulation+Plot, Dataset+Replay, ML Tabs, Reports, Admin, and Q&A."""
 
 from __future__ import annotations
 
@@ -422,7 +422,7 @@ class PoseScatterCanvas(FigureCanvasQTAgg):
 
 
 class MainWindow(QMainWindow):
-    """Primary GraspLab window combining teammate's light Qt aesthetic with MVC functionality."""
+    """Primary GraspLab window coordinating MVC pages and background workers."""
 
     def __init__(
         self,
@@ -462,9 +462,7 @@ class MainWindow(QMainWindow):
         else:
             self.show_page("dashboard")
 
-    # ------------------------------------------------------------------
-    # Shared UI Helpers
-    # ------------------------------------------------------------------
+    # Shared UI helpers
     @staticmethod
     def _make_page_title(text: str) -> QLabel:
         lbl = QLabel(text)
@@ -507,9 +505,7 @@ class MainWindow(QMainWindow):
             btn.style().unpolish(btn)
             btn.style().polish(btn)
 
-    # ------------------------------------------------------------------
-    # UI Construction
-    # ------------------------------------------------------------------
+    # UI construction
     def _build_ui(self) -> None:
         session = self.controller.session
         assert session is not None
@@ -520,7 +516,6 @@ class MainWindow(QMainWindow):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-        # Clean light sidebar echoing teammate's main_window.ui
         sidebar = QFrame()
         sidebar.setFixedWidth(172)
         sidebar.setStyleSheet(
@@ -683,7 +678,6 @@ class MainWindow(QMainWindow):
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
 
-        # Left control column matching teammate's stacked layout
         left = QWidget()
         l_layout = QVBoxLayout(left)
         l_layout.setContentsMargins(0, 4, 12, 0)
@@ -890,7 +884,6 @@ class MainWindow(QMainWindow):
 
         self.ml_tabs = QTabWidget()
 
-        # Tab 1: Training (matches teammate's main_window.ui)
         train_tab = QWidget()
         train_tab.setStyleSheet("background-color: #f8f9fa;")
         t_layout = QVBoxLayout(train_tab)
@@ -989,7 +982,6 @@ class MainWindow(QMainWindow):
         t_layout.addWidget(res_panel)
         t_layout.addStretch()
 
-        # Tab 2: Testing (matches teammate's main_window.ui)
         test_tab = QWidget()
         test_tab.setStyleSheet("background-color: #f8f9fa;")
         te_layout = QVBoxLayout(test_tab)
@@ -1201,9 +1193,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(browser, stretch=1)
         return page
 
-    # ------------------------------------------------------------------
-    # Actions & Refresh
-    # ------------------------------------------------------------------
+    # Page navigation & data refresh
     def show_page(self, key: str) -> None:
         if key not in self.pages:
             return

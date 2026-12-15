@@ -1,4 +1,4 @@
-"""OOP gripper/hand hierarchy supporting demo_0 collection and KUKA arm mounting."""
+"""OOP gripper/hand hierarchy for standalone grasp collection and KUKA arm mounting."""
 
 from __future__ import annotations
 
@@ -97,7 +97,7 @@ class BaseGripper(ABC):
         rng: np.random.Generator,
         target_obj: BaseObject,
     ) -> tuple[np.ndarray, list[float]]:
-        """Sample candidate approach pose using the exact demo_0 distribution."""
+        """Sample candidate approach pose for the gripper."""
 
     @abstractmethod
     def compute_demo_grasp_target(
@@ -106,7 +106,7 @@ class BaseGripper(ABC):
         ori_quat: list[float],
         target_obj: BaseObject,
     ) -> np.ndarray:
-        """Return the final grasp target position matching demo_0."""
+        """Return the final grasp target position for linear approach."""
 
     @abstractmethod
     def demo_rejection_status(
@@ -119,11 +119,11 @@ class BaseGripper(ABC):
         reset_fn,
         client_id: int,
     ) -> str | None:
-        """Check initial/floor overlap using the exact demo_0 rules."""
+        """Check initial floor and object overlap before running a trial."""
 
 
 class PR2Gripper(BaseGripper):
-    """PR2 parallel gripper matching demo_0/version1_gripper + KUKA flange mount."""
+    """PR2 parallel gripper with KUKA flange mount specification."""
 
     GRASP_JOINTS = (0, 2)
     OPEN_JOINT_POSITIONS = (0.550569, 0.0, 0.549657, 0.0)
@@ -239,7 +239,7 @@ class PR2Gripper(BaseGripper):
 
 
 class LeapHandGripper(BaseGripper):
-    """16-DOF LEAP Hand matching demo_0/leap_gripper.py + KUKA flange mount."""
+    """16-DOF LEAP Hand with KUKA flange mount specification."""
 
     JOINT_NAMES = [str(i) for i in range(16)]
     OPEN_POSE = [0.0] * 16

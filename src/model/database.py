@@ -164,9 +164,7 @@ class LocalDatabase:
                     "ALTER TABLE grasp_records ADD COLUMN arm_reachable INTEGER NOT NULL DEFAULT 0;"
                 )
 
-    # ------------------------------------------------------------------
     # Users cache
-    # ------------------------------------------------------------------
     def upsert_user(self, profile: UserProfile, password: str | None = None) -> None:
         now = utc_now_iso()
         with self._connect() as conn:
@@ -237,9 +235,7 @@ class LocalDatabase:
             for row in rows
         ]
 
-    # ------------------------------------------------------------------
-    # Simulation runs & Grasp records
-    # ------------------------------------------------------------------
+    # Simulation runs & grasp records
     def upsert_run(self, run: SimulationRun, synced: int | None = None) -> None:
         flag = run.synced if synced is None else synced
         with self._connect() as conn:
@@ -459,9 +455,7 @@ class LocalDatabase:
             owner_email=row["owner_email"],
         )
 
-    # ------------------------------------------------------------------
     # Activity logs & ML model metadata
-    # ------------------------------------------------------------------
     def insert_activity_log(self, log: ActivityLog, synced: int | None = None) -> None:
         flag = log.synced if synced is None else synced
         with self._connect() as conn:

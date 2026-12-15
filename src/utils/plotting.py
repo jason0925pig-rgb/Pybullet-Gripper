@@ -1,4 +1,4 @@
-"""Matplotlib 3D arrow visualization matching teammate Dylan_show_visualise_leap.py."""
+"""Matplotlib 3D barbed-arrow visualization for sampled gripper poses."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ def arrow_segments(
     half_angle_deg: float = 10.0,
     n_barbs: int = 4,
 ) -> list[list[np.ndarray]]:
-    """Build crisp 3D shaft + barbed-head segments matching Dylan_show_visualise_leap.py."""
+    """Build 3D shaft and barbed-head line segments for each arrow."""
     angle = np.deg2rad(half_angle_deg)
     head_len = head_ratio * length
     segs: list[list[np.ndarray]] = []

@@ -1,4 +1,4 @@
-"""PyBullet grasping simulator combining demo_0 data collection with KUKA arm reachability."""
+"""PyBullet grasping simulator with 4-base KUKA reachability check and 3D replay."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ TrialCallback = Callable[[int, np.ndarray, np.ndarray, list[float], int], None]
 
 
 class GraspSimulator:
-    """Runs teammate demo_0 collection in DIRECT mode + KUKA 4-base reachability & 3D GUI preview."""
+    """Runs headless grasp collection with KUKA reachability tagging and 3D GUI preview."""
 
     DT = 1.0 / 240.0
     LIFT_STEPS = 480
@@ -68,9 +68,7 @@ class GraspSimulator:
         if cid is not None and p.isConnected(cid):
             p.disconnect(cid)
 
-    # ------------------------------------------------------------------
-    # Standalone demo_0 Physics Helpers (exact teammate behavior)
-    # ------------------------------------------------------------------
+    # Standalone gripper hold evaluation helpers
     def _demo_evaluate_hold(
         self,
         gripper: BaseGripper,
@@ -140,11 +138,9 @@ class GraspSimulator:
                 if sleep_dt > 0.0:
                     time.sleep(sleep_dt)
 
-        # 1. Prepare 1.0s
         step_n(math.ceil(1.0 / self.DT))
         initial_obj_z = float(p.getBasePositionAndOrientation(obj.body_id, physicsClientId=client_id)[0][2])
 
-        # 2. Approach linearly with fingers open
         start_pos = np.asarray(approach_pos, dtype=np.float64)
         grasp_pos = gripper.compute_demo_grasp_target(start_pos, ori_quat, obj)
         for target in np.linspace(start_pos, grasp_pos, gripper.spec.demo_approach_steps):
@@ -160,7 +156,7 @@ class GraspSimulator:
             if sleep_dt > 0.0:
                 time.sleep(sleep_dt)
 
-        # 3. Settle 0.25s and measure relative pose BEFORE finger closure
+        # Measure relative pose after settle and before finger closure.
         step_n(math.ceil(0.25 / self.DT))
         grip_pos, grip_quat = p.getBasePositionAndOrientation(gripper.body_id, physicsClientId=client_id)
         obj_pos, obj_quat = p.getBasePositionAndOrientation(obj.body_id, physicsClientId=client_id)
@@ -168,11 +164,9 @@ class GraspSimulator:
         if pre_closure_callback is not None:
             pre_closure_callback(rel_features)
 
-        # 4. Close fingers
         gripper.close_fingers(client_id)
         step_n(math.ceil(gripper.spec.close_seconds / self.DT))
 
-        # 5. Lift vertically over 480 steps
         end_pos = grasp_pos + np.array([0.0, 0.0, gripper.spec.lift_height], dtype=np.float64)
         for target in np.linspace(grasp_pos, end_pos, self.LIFT_STEPS):
             gripper.close_fingers(client_id)
@@ -192,9 +186,7 @@ class GraspSimulator:
         )
         return rel_features, grasp_pos, success, reason
 
-    # ------------------------------------------------------------------
-    # KUKA Arm Execution Helpers (for Live Preview & Reachable Replay)
-    # ------------------------------------------------------------------
+    # KUKA arm execution helpers for live preview and replay
     @staticmethod
     def _drive_arm_waypoints(
         rig: KukaArmRig,
@@ -292,9 +284,7 @@ class GraspSimulator:
             cancel_check=cancel_check,
         )
 
-    # ------------------------------------------------------------------
-    # Public Collection, Live Preview, and Replay APIs
-    # ------------------------------------------------------------------
+    # Collection, live preview, and replay entry points
     def collect_dataset(
         self,
         user_id: str,
@@ -309,7 +299,7 @@ class GraspSimulator:
         trial_callback: TrialCallback | None = None,
         on_pre_closure_features: Callable[[tuple[float, float, float, float, float, float]], None] | None = None,
     ) -> tuple[SimulationRun, list[GraspRecord]]:
-        """Collect `n_samples` trials via teammate demo_0 logic and tag KUKA arm reachability."""
+        """Collect `n_samples` trials in DIRECT mode and tag KUKA arm reachability."""
         if n_samples <= 0:
             raise ValidationError("Number of grasp samples must be greater than 0.")
         gripper: BaseGripper = create_gripper(gripper_type)
@@ -330,7 +320,7 @@ class GraspSimulator:
         cid_kuka: int | None = None
 
         try:
-            # 1. Exact demo_0 standalone collector world
+            # Primary gripper collection world
             cid_demo = self._connect(gui=not headless)
             if not headless:
                 p.resetDebugVisualizerCamera(
@@ -372,7 +362,7 @@ class GraspSimulator:
                 gripper.open_fingers(cid_demo)
                 obj.reset(cid_demo)
 
-            # 2. Separate headless KUKA world used purely to check which trials fit in KUKA workspace
+            # Secondary headless KUKA world used to check workspace reachability
             cid_kuka = self._connect(gui=False)
             plane_kuka = p.loadURDF("plane.urdf", physicsClientId=cid_kuka)
             kuka_obj_id = kuka_obj.load(cid_kuka)
@@ -414,7 +404,7 @@ class GraspSimulator:
                     pre_closure_callback=on_pre_closure_features,
                 )
 
-                # Check if this valid demo_0 pose lies within 4-base KUKA arm reach
+                # Check if pose lies within 4-base KUKA arm reach
                 kuka_obj.reset(cid_kuka)
                 base_idx, _ = rig.select_best_base(pos, grasp_pos, ori, plane_kuka, kuka_obj_id, cid_kuka)
                 arm_reachable = base_idx is not None
@@ -479,7 +469,7 @@ class GraspSimulator:
             seed=seed,
             headless=headless,
             config_json={
-                "collector": "demo_0_compatible",
+                "collector": "standalone_collector",
                 "hold_seconds": self.hold_seconds,
                 "min_lift": self.min_lift,
                 "slip_tolerance": self.slip_tolerance,

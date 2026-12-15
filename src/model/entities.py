@@ -129,7 +129,7 @@ class ActivityLog:
 
 @dataclass
 class MLModelRecord:
-    """Trained ML model metadata placeholder for teammate ML pipeline integration."""
+    """Metadata and validation summary for a trained grasp classifier."""
 
     id: str
     user_id: str

@@ -49,9 +49,7 @@ class SupabaseClient:
                 return str(payload[key])
         return str(payload)
 
-    # ------------------------------------------------------------------
     # Authentication (GoTrue /auth/v1)
-    # ------------------------------------------------------------------
     def sign_up(self, email: str, password: str, display_name: str = "") -> dict[str, Any]:
         """Register a new user account with email and password."""
         try:
@@ -98,9 +96,7 @@ class SupabaseClient:
         except httpx.HTTPError:
             pass
 
-    # ------------------------------------------------------------------
     # PostgREST Data API (/rest/v1)
-    # ------------------------------------------------------------------
     def select(
         self,
         table: str,

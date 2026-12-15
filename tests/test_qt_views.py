@@ -99,7 +99,7 @@ class QtViewsTests(unittest.TestCase):
             self.assertIn("Insufficient", warnings[0][0])
             self.assertIn("120", warnings[0][1])
 
-            # Verify original teammate Q&A 10 questions text verbatim
+            # Verify FAQ page contains all 10 baseline Q&A entries
             faq_browser = user_win.pages["faq"].findChild(QTextBrowser)
             assert faq_browser is not None
             faq_text = faq_browser.toPlainText()
