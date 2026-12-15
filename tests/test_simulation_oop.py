@@ -26,7 +26,6 @@ class SimulationOOPTests(unittest.TestCase):
     def test_oop_hierarchy_and_validation(self) -> None:
         self.assertTrue(issubclass(PR2Gripper, BaseGripper))
         self.assertTrue(issubclass(LeapHandGripper, BaseGripper))
-        self.assertEqual(LeapHandGripper.JOINT_FORCE, 0.95)
         self.assertTrue(issubclass(CubeObject, BaseObject))
         self.assertTrue(issubclass(CylinderObject, BaseObject))
 
@@ -36,6 +35,24 @@ class SimulationOOPTests(unittest.TestCase):
             create_object("unknown_object")
         with self.assertRaises(ValidationError):
             GraspSimulator(hold_seconds=3.0)
+
+    def test_leap_settings_are_object_specific(self) -> None:
+        cube_hand = create_gripper("kuka_leap", "cube_small")
+        cylinder_hand = create_gripper("kuka_leap", "grasp_cylinder")
+        quat = list(p.getQuaternionFromEuler([0.2, 0.6, -0.4]))
+        rotation = np.array(p.getMatrixFromQuaternion(quat)).reshape(3, 3)
+        for hand, obj, force, offset in (
+            (cube_hand, CubeObject(), 0.5, 0.0075),
+            (cylinder_hand, CylinderObject(), 0.3, 0.010),
+        ):
+            self.assertEqual(hand.joint_force, force)
+            target = hand.compute_demo_grasp_target(np.zeros(3), quat, obj)
+            tcp = target + rotation @ hand.spec.tool_center_local
+            np.testing.assert_allclose(tcp, obj.center + [0, 0, offset], atol=1e-10)
+        with self.assertRaises(ValidationError):
+            cube_hand.compute_demo_grasp_target(np.zeros(3), quat, CylinderObject())
+        with self.assertRaises(ValidationError):
+            create_gripper("kuka_leap", "unknown_object")
 
     def test_flange_mounting_is_flush_without_gap(self) -> None:
         for gripper_type in ("kuka_pr2", "kuka_leap"):
@@ -78,6 +95,8 @@ class SimulationOOPTests(unittest.TestCase):
         sim = GraspSimulator(hold_seconds=3.1)
         for gripper_type, object_type in (
             ("kuka_pr2", "cube_small"),
+            ("kuka_pr2", "grasp_cylinder"),
+            ("kuka_leap", "cube_small"),
             ("kuka_leap", "grasp_cylinder"),
         ):
             run, records = sim.collect_dataset(
@@ -89,6 +108,13 @@ class SimulationOOPTests(unittest.TestCase):
                 headless=True,
             )
             self.assertEqual(run.collected_samples, 3)
+            if gripper_type == "kuka_leap":
+                expected = LeapHandGripper.GRASP_SETTINGS[object_type]
+                self.assertEqual(run.config_json["joint_force"], expected[0])
+                self.assertEqual(run.config_json["height_offset_m"], expected[1])
+            else:
+                self.assertNotIn("height_offset_m", run.config_json)
+                self.assertNotIn("joint_force", run.config_json)
             self.assertEqual(len(records), 3)
             for rec in records:
                 if rec.arm_reachable:

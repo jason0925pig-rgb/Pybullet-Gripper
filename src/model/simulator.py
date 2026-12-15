@@ -13,7 +13,7 @@ import pybullet as p
 import pybullet_data
 
 from src.model.entities import GraspRecord, SimulationRun, new_uuid, utc_now_iso
-from src.model.grippers import BaseGripper, create_gripper
+from src.model.grippers import BaseGripper, LeapHandGripper, create_gripper
 from src.model.kuka_arm import KukaArmRig
 from src.model.objects import BaseObject, create_object
 from src.utils.exceptions import SimulationError, ValidationError
@@ -302,11 +302,11 @@ class GraspSimulator:
         """Collect `n_samples` trials in DIRECT mode and tag KUKA arm reachability."""
         if n_samples <= 0:
             raise ValidationError("Number of grasp samples must be greater than 0.")
-        gripper: BaseGripper = create_gripper(gripper_type)
+        gripper: BaseGripper = create_gripper(gripper_type, object_type)
         obj: BaseObject = create_object(object_type)
 
         # Secondary gripper & object instances for parallel KUKA reachability check
-        kuka_gripper: BaseGripper = create_gripper(gripper_type)
+        kuka_gripper: BaseGripper = create_gripper(gripper_type, object_type)
         kuka_obj: BaseObject = create_object(object_type)
 
         limit = max_attempts or max(n_samples * 20, 40)
@@ -480,6 +480,11 @@ class GraspSimulator:
             },
             created_at=utc_now_iso(),
         )
+        if isinstance(gripper, LeapHandGripper):
+            run.config_json.update(
+                joint_force=gripper.joint_force,
+                height_offset_m=gripper.height_offset_m,
+            )
         return run, records
 
     def evaluate_with_predictor(
@@ -535,7 +540,7 @@ class GraspSimulator:
 
     def replay_record(self, record: GraspRecord, auto_close_seconds: float = 1.5) -> tuple[int, str]:
         """Replay a saved grasp in a PyBullet GUI window (with KUKA arm if reachable)."""
-        gripper = create_gripper(record.gripper_type)
+        gripper = create_gripper(record.gripper_type, record.object_type)
         obj = create_object(record.object_type)
         cid: int | None = None
         try:
@@ -626,7 +631,7 @@ class GraspSimulator:
         feed_path: Path,
     ) -> None:
         """Show a live PyBullet KUKA GUI preview of arm-reachable samples while collecting."""
-        gripper = create_gripper(gripper_type)
+        gripper = create_gripper(gripper_type, object_type)
         obj = create_object(object_type)
         feed = Path(feed_path)
         cid: int | None = None

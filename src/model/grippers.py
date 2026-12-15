@@ -249,7 +249,11 @@ class LeapHandGripper(BaseGripper):
         0.0, 1.0, 1.0, 1.0,
         1.68, 0.43, 1.70, -0.94,
     ]
-    JOINT_FORCE = 0.95
+    # Motor torque limit (N m) and world-Z grasp offset (m).
+    GRASP_SETTINGS = {
+        "cube_small": (0.5, 0.0075),
+        "grasp_cylinder": (0.3, 0.010),
+    }
 
     spec = GripperSpec(
         gripper_type="kuka_leap",
@@ -270,8 +274,12 @@ class LeapHandGripper(BaseGripper):
         close_seconds=2.0,
     )
 
-    def __init__(self) -> None:
+    def __init__(self, object_type: str = "cube_small") -> None:
         super().__init__()
+        if object_type not in self.GRASP_SETTINGS:
+            raise ValidationError(f"Unsupported LEAP object '{object_type}'.")
+        self.object_type = object_type
+        self.joint_force, self.height_offset_m = self.GRASP_SETTINGS[object_type]
         self.joint_indices: list[int] = []
 
     def _after_load(self, client_id: int) -> None:
@@ -302,7 +310,7 @@ class LeapHandGripper(BaseGripper):
             self.joint_indices,
             p.POSITION_CONTROL,
             targetPositions=list(target_pose),
-            forces=[self.JOINT_FORCE] * len(self.joint_indices),
+            forces=[self.joint_force] * len(self.joint_indices),
             physicsClientId=client_id,
         )
 
@@ -344,7 +352,9 @@ class LeapHandGripper(BaseGripper):
     ) -> np.ndarray:
         rotation = quat_to_matrix(ori_quat)
         tcp = np.array(self.spec.tool_center_local, dtype=np.float64)
-        return target_obj.center - rotation @ tcp
+        if target_obj.object_type != self.object_type:
+            raise ValidationError("LEAP settings do not match the target object.")
+        return target_obj.center - rotation @ tcp + np.array([0.0, 0.0, self.height_offset_m])
 
     def demo_rejection_status(
         self,
@@ -380,10 +390,12 @@ GRIPPER_REGISTRY: dict[str, type[BaseGripper]] = {
 }
 
 
-def create_gripper(gripper_type: str) -> BaseGripper:
+def create_gripper(gripper_type: str, object_type: str = "cube_small") -> BaseGripper:
     """Instantiate a concrete BaseGripper from its identifier."""
     cls = GRIPPER_REGISTRY.get(gripper_type)
     if cls is None:
         supported = ", ".join(sorted(GRIPPER_REGISTRY))
         raise ValidationError(f"Unsupported gripper type '{gripper_type}'. Supported: {supported}")
+    if cls is LeapHandGripper:
+        return LeapHandGripper(object_type)
     return cls()
