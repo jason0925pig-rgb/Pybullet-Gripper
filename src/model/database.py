@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 import secrets
 import sqlite3
-from typing import Any, Iterator
+from typing import Any, Iterator, Sequence
 
 from src.model.entities import (
     ActivityLog,
@@ -319,19 +319,36 @@ class LocalDatabase:
                 ],
             )
 
-    def list_runs(self, user_id: str | None = None) -> list[SimulationRun]:
+    def list_runs(
+        self,
+        user_id: str | None = None,
+        gripper_type: str | None = None,
+        object_type: str | None = None,
+        ascending: bool = False,
+    ) -> list[SimulationRun]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if user_id is not None:
+            clauses.append("r.user_id = ?")
+            params.append(user_id)
+        if gripper_type and gripper_type.lower() != "all":
+            clauses.append("r.gripper_type = ?")
+            params.append(gripper_type)
+        if object_type and object_type.lower() != "all":
+            clauses.append("r.object_type = ?")
+            params.append(object_type)
+
         sql = """
             SELECT r.*, COALESCE(u.email, '') AS owner_email
             FROM simulation_runs r
             LEFT JOIN users_cache u ON r.user_id = u.id
         """
-        params: tuple[Any, ...] = ()
-        if user_id is not None:
-            sql += " WHERE r.user_id = ?"
-            params = (user_id,)
-        sql += " ORDER BY r.created_at DESC"
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        order = "ASC" if ascending else "DESC"
+        sql += f" ORDER BY r.created_at {order}"
         with self._connect() as conn:
-            rows = conn.execute(sql, params).fetchall()
+            rows = conn.execute(sql, tuple(params)).fetchall()
         return [
             SimulationRun(
                 id=row["id"],
@@ -358,6 +375,7 @@ class LocalDatabase:
         result_filter: int | None = None,
         gripper_type: str | None = None,
         object_type: str | None = None,
+        run_ids: Sequence[str] | None = None,
         limit: int | None = None,
     ) -> list[GraspRecord]:
         clauses: list[str] = []
@@ -374,6 +392,13 @@ class LocalDatabase:
         if object_type and object_type.lower() != "all":
             clauses.append("g.object_type = ?")
             params.append(object_type)
+        if run_ids is not None:
+            clean_ids = [str(rid) for rid in run_ids if rid]
+            if not clean_ids:
+                return []
+            placeholders = ",".join("?" for _ in clean_ids)
+            clauses.append(f"g.run_id IN ({placeholders})")
+            params.extend(clean_ids)
 
         sql = """
             SELECT g.*, COALESCE(u.email, '') AS owner_email
@@ -523,9 +548,10 @@ class LocalDatabase:
                      train_samples, validation_accuracy, metrics_json, created_at, synced)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
+                    model_name = excluded.model_name,
                     validation_accuracy = excluded.validation_accuracy,
                     metrics_json = excluded.metrics_json,
-                    synced = MAX(ml_models.synced, excluded.synced)
+                    synced = excluded.synced
                 """,
                 (
                     model.id,

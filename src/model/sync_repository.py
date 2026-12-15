@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import re
-from typing import Any
+from typing import Any, Sequence
 
 import pandas as pd
 
@@ -622,6 +622,7 @@ class SyncRepository:
         result_filter: int | None = None,
         gripper_type: str | None = None,
         object_type: str | None = None,
+        run_ids: Sequence[str] | None = None,
         limit: int | None = None,
     ) -> list[GraspRecord]:
         target_uid = self._resolve_scope_user_id(session, scope)
@@ -630,12 +631,25 @@ class SyncRepository:
             result_filter=result_filter,
             gripper_type=gripper_type,
             object_type=object_type,
+            run_ids=run_ids,
             limit=limit,
         )
 
-    def get_simulation_runs(self, session: AuthSession, scope: str = "mine") -> list[SimulationRun]:
+    def get_simulation_runs(
+        self,
+        session: AuthSession,
+        scope: str = "mine",
+        gripper_type: str | None = None,
+        object_type: str | None = None,
+        ascending: bool = False,
+    ) -> list[SimulationRun]:
         target_uid = self._resolve_scope_user_id(session, scope)
-        return self.local_db.list_runs(user_id=target_uid)
+        return self.local_db.list_runs(
+            user_id=target_uid,
+            gripper_type=gripper_type,
+            object_type=object_type,
+            ascending=ascending,
+        )
 
     def get_activity_logs(self, session: AuthSession, scope: str = "mine", limit: int = 200) -> list[ActivityLog]:
         target_uid = self._resolve_scope_user_id(session, scope)
@@ -706,6 +720,7 @@ class SyncRepository:
         scope: str = "mine",
         gripper_type: str | None = None,
         object_type: str | None = None,
+        run_ids: Sequence[str] | None = None,
     ) -> pd.DataFrame:
         """Return a 7-column pandas DataFrame (6D pose features + binary success)."""
         records = self.get_grasp_records(
@@ -713,6 +728,7 @@ class SyncRepository:
             scope=scope,
             gripper_type=gripper_type,
             object_type=object_type,
+            run_ids=run_ids,
         )
         columns = ["x", "y", "z", "roll", "pitch", "yaw", "success"]
         if not records:

@@ -10,10 +10,11 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QApplication, QMessageBox, QTextBrowser
 
 from src.controller.app_controller import AppController
-from src.model.entities import AuthSession, GraspRecord, SimulationRun, UserProfile, new_uuid
+from src.model.entities import AuthSession, GraspRecord, MLModelRecord, SimulationRun, UserProfile, new_uuid
 from src.utils.config import AppConfig
 from src.view.login_view import LoginWindow
 from src.view.main_window import MainWindow
@@ -196,6 +197,90 @@ class QtViewsTests(unittest.TestCase):
             elapsed = time.perf_counter() - t0
             self.assertEqual(win.ds_table.rowCount(), 500)
             self.assertLess(elapsed, 0.5, msg=f"Dataset page switch took too long: {elapsed:.3f}s")
+            win.close()
+
+    def test_ml_run_checklist_and_model_naming_dialog(self) -> None:
+        from src.view.main_window import ModelTrainedDialog
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ctrl = self._make_controller(tmp)
+            u = UserProfile(id="u_ui_runs", email="uiruns@ucl.ac.uk", display_name="Runs", role="user")
+            ctrl.local_db.upsert_user(u)
+            ctrl.session = AuthSession(user=u, offline=True)
+
+            r1 = SimulationRun("r1", u.id, "kuka_leap", "grasp_cylinder", 2, 2, 1, 0, 101, True, created_at="2026-12-15T10:00:00+00:00")
+            r2 = SimulationRun("r2", u.id, "kuka_leap", "grasp_cylinder", 3, 3, 2, 0, 202, True, created_at="2026-12-15T11:00:00+00:00")
+            ctrl.local_db.upsert_run(r1)
+            ctrl.local_db.upsert_run(r2)
+            recs1 = [GraspRecord(new_uuid(), "r1", u.id, "kuka_leap", "grasp_cylinder", 0, True, 0.1 * i, 0.0, 0.1, 0.0, 0.0, 0.0, i % 2) for i in range(2)]
+            recs2 = [GraspRecord(new_uuid(), "r2", u.id, "kuka_leap", "grasp_cylinder", 0, True, 0.2 * (i + 1), 0.1, 0.2, 0.0, 0.0, 0.0, i % 2) for i in range(3)]
+            ctrl.local_db.upsert_grasp_records(recs1 + recs2)
+
+            win = MainWindow(ctrl)
+            leap_idx = win.ml_dataset_combo.findData("sqlite:kuka_leap:grasp_cylinder")
+            win.ml_dataset_combo.setCurrentIndex(leap_idx)
+
+            self.assertEqual(win.ml_runs_list.count(), 2)
+            self.assertEqual(win.ml_runs_count_lbl.text(), "2/2 runs checked")
+            self.assertIn("5 rows", win.ml_df_info_lbl.text())
+
+            # Uncheck Run #1 -> live count reflects only Run #2 (3 rows)
+            win.ml_runs_list.item(0).setCheckState(Qt.CheckState.Unchecked)
+            self.assertEqual(win.ml_runs_count_lbl.text(), "1/2 runs checked")
+            self.assertIn("3 rows", win.ml_df_info_lbl.text())
+
+            # Clear all -> prompts user when clicking Train Model
+            win._set_all_ml_runs_checked(False)
+            self.assertEqual(win.ml_runs_count_lbl.text(), "0/2 runs checked")
+            popups: list[tuple[str, str]] = []
+            orig_warn = QMessageBox.warning
+            QMessageBox.warning = lambda _p, t, m: popups.append((t, m)) or QMessageBox.StandardButton.Ok  # type: ignore[method-assign]
+            try:
+                win._start_ml_training()
+            finally:
+                QMessageBox.warning = orig_warn  # type: ignore[method-assign]
+            self.assertEqual(popups[0][0], "No Runs Selected")
+
+            # Check all back
+            win._set_all_ml_runs_checked(True)
+            self.assertIn("5 rows", win.ml_df_info_lbl.text())
+
+            # Verify ModelTrainedDialog Save Name & Skip flows + _on_ml_train_finished rename
+            model = MLModelRecord(
+                id=new_uuid(),
+                user_id=u.id,
+                model_name="RBF SVM · svm_C_2_gamma_0.2",
+                algorithm="svm",
+                gripper_type="kuka_leap",
+                object_type="grasp_cylinder",
+                train_samples=240,
+                validation_accuracy=0.72,
+                metrics_json={"pairing": "kuka_leap/grasp_cylinder", "cv_accuracy": 0.68, "training_rows": 192, "validation_rows": 48},
+            )
+            ctrl.local_db.upsert_ml_model(model, synced=0)
+
+            dlg = ModelTrainedDialog(win, model, "68.0%", "72.0%", "Saved locally")
+            dlg.name_edit.setText("My LEAP Custom")
+            dlg._on_save()
+            self.assertEqual(dlg.custom_name, "My LEAP Custom")
+
+            dlg_skip = ModelTrainedDialog(win, model, "68.0%", "72.0%", "Saved locally")
+            dlg_skip.reject()
+            self.assertIsNone(dlg_skip.custom_name)
+
+            orig_prompt = win._prompt_model_name_dialog
+            win._prompt_model_name_dialog = lambda *_a: "Custom LEAP Final"  # type: ignore[method-assign]
+            try:
+                win._ml_job_seq = 5
+                win._on_ml_train_finished(model, "Saved locally", 5)
+            finally:
+                win._prompt_model_name_dialog = orig_prompt  # type: ignore[method-assign]
+
+            updated = ctrl.local_db.get_ml_model_by_id(model.id)
+            assert updated is not None
+            self.assertEqual(updated.model_name, "Custom LEAP Final")
+            self.assertIn("Custom LEAP Final", win.ml_status_lbl.text())
+            self.assertIn("Custom LEAP Final", win.ml_trained_model_combo.currentText())
             win.close()
 
 

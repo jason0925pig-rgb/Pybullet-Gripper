@@ -195,6 +195,84 @@ class MLIntegrationMVCTests(unittest.TestCase):
             logs = ctrl.get_activity_logs(scope="mine", limit=20)
             self.assertTrue(any(log.action == "ml_model_tested" for log in logs))
 
+    def test_run_subset_selection_and_model_renaming(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ctrl = self._make_controller(tmp)
+            u = UserProfile(id="u_runs", email="runs@ucl.ac.uk", display_name="RunsUser", role="user")
+            ctrl.local_db.upsert_user(u)
+            ctrl.session = AuthSession(user=u, offline=True)
+
+            runs_meta: list[tuple[str, int, int, str]] = [
+                ("run_200", 120, 101, "2026-12-15T10:00:00+00:00"),
+                ("run_300", 130, 202, "2026-12-15T11:00:00+00:00"),
+            ]
+            for rid, n_per_cls, rng_seed, ts in runs_meta:
+                run = SimulationRun(
+                    id=rid,
+                    user_id=u.id,
+                    gripper_type="kuka_pr2",
+                    object_type="cube_small",
+                    requested_samples=n_per_cls * 2,
+                    collected_samples=n_per_cls * 2,
+                    success_count=n_per_cls,
+                    rejected_count=0,
+                    seed=rng_seed,
+                    headless=True,
+                    created_at=ts,
+                )
+                rng = np.random.default_rng(rng_seed)
+                recs = []
+                for cls_label in (0, 1):
+                    zc = 0.24 if cls_label == 0 else 0.04
+                    for i in range(n_per_cls):
+                        recs.append(
+                            GraspRecord(
+                                id=new_uuid(),
+                                run_id=rid,
+                                user_id=u.id,
+                                gripper_type="kuka_pr2",
+                                object_type="cube_small",
+                                arm_base_index=i % 4,
+                                arm_reachable=True,
+                                x=float(rng.uniform(-0.18, 0.18)),
+                                y=float(rng.uniform(-0.18, 0.18)),
+                                z=float(zc + rng.normal(0.0, 0.01)),
+                                roll=float(rng.uniform(-0.5, 0.5)),
+                                pitch=float(rng.uniform(-0.5, 0.5)),
+                                yaw=float(rng.uniform(-1.5, 1.5)),
+                                success=cls_label,
+                                created_at=ts,
+                            )
+                        )
+                ctrl.local_db.upsert_run(run)
+                ctrl.local_db.upsert_grasp_records(recs)
+
+            listed_runs = ctrl.available_ml_runs("sqlite:kuka_pr2:cube_small")
+            self.assertEqual([r.id for r in listed_runs], ["run_200", "run_300"])
+
+            s1 = ctrl.get_ml_dataset_summary("sqlite:kuka_pr2:cube_small", run_ids=["run_200"])
+            s2 = ctrl.get_ml_dataset_summary("sqlite:kuka_pr2:cube_small", run_ids=["run_300"])
+            sboth = ctrl.get_ml_dataset_summary("sqlite:kuka_pr2:cube_small", run_ids=["run_200", "run_300"])
+            snone = ctrl.get_ml_dataset_summary("sqlite:kuka_pr2:cube_small", run_ids=[])
+            self.assertEqual(s1["total_rows"], 240)
+            self.assertEqual(s2["total_rows"], 260)
+            self.assertEqual(sboth["total_rows"], 500)
+            self.assertEqual(snone["total_rows"], 0)
+            self.assertFalse(snone["ready"])
+
+            m1, _ = ctrl.train_ml_model(
+                "sqlite:kuka_pr2:cube_small", "decision_tree", run_ids=["run_200"]
+            )
+            self.assertEqual(m1.metrics_json["selected_run_ids"], ["run_200"])
+
+            renamed, _ = ctrl.rename_ml_model(m1.id, "PR2 Cube Custom v1")
+            self.assertEqual(renamed.model_name, "PR2 Cube Custom v1")
+            stored = ctrl.local_db.get_ml_model_by_id(m1.id)
+            assert stored is not None
+            self.assertEqual(stored.model_name, "PR2 Cube Custom v1")
+            with self.assertRaises(ValidationError):
+                ctrl.rename_ml_model(m1.id, "   ")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import pandas as pd
 
@@ -289,8 +289,24 @@ class AppController:
         """Return SQLite dataset selector options."""
         return self.ml_service.list_datasets()
 
-    def get_ml_dataset_summary(self, dataset_key: str) -> dict[str, Any]:
-        """Inspect sample readiness and class balance in SQLite for the chosen dataset option."""
+    def available_ml_runs(self, dataset_key: str) -> list[SimulationRun]:
+        """Return the signed-in user's simulation runs matching the selected dataset pairing."""
+        session = self._require_session()
+        g_type, o_type = self.ml_service.parse_dataset_key(dataset_key)
+        return self.repository.get_simulation_runs(
+            session,
+            scope="mine",
+            gripper_type=g_type,
+            object_type=o_type,
+            ascending=True,
+        )
+
+    def get_ml_dataset_summary(
+        self,
+        dataset_key: str,
+        run_ids: Sequence[str] | None = None,
+    ) -> dict[str, Any]:
+        """Inspect sample readiness and class balance in SQLite for the chosen pairing/runs."""
         session = self._require_session()
         g_type, o_type = self.ml_service.parse_dataset_key(dataset_key)
         df = self.repository.export_grasps_dataframe(
@@ -298,6 +314,7 @@ class AppController:
             scope="mine",
             gripper_type=g_type,
             object_type=o_type,
+            run_ids=run_ids,
         )
         return self.ml_service.inspect_dataset(dataset_key, sqlite_df=df)
 
@@ -310,8 +327,10 @@ class AppController:
         dataset_key: str,
         algorithm_id: str,
         seed: int = 42,
+        run_ids: Sequence[str] | None = None,
+        custom_model_name: str | None = None,
     ) -> tuple[MLModelRecord, str]:
-        """Train an ML grasp classifier on balanced SQLite grasp records."""
+        """Train an ML grasp classifier on balanced SQLite grasp records from selected runs."""
         session = self._require_session()
         try:
             g_type, o_type = self.ml_service.parse_dataset_key(dataset_key)
@@ -320,6 +339,7 @@ class AppController:
                 scope="mine",
                 gripper_type=g_type,
                 object_type=o_type,
+                run_ids=run_ids,
             )
             model = self.ml_service.train_from_sqlite(
                 session.user.id,
@@ -329,6 +349,14 @@ class AppController:
                 object_type=o_type,
                 seed=seed,
             )
+            clean_custom = " ".join((custom_model_name or "").split())[:80]
+            if clean_custom:
+                model.model_name = clean_custom
+            if run_ids is not None:
+                model.metrics_json = {
+                    **(model.metrics_json or {}),
+                    "selected_run_ids": [str(r) for r in run_ids],
+                }
 
             sync_note = self.repository.save_ml_model(session, model, log_action="ml_model_trained")
             return model, sync_note
@@ -338,6 +366,55 @@ class AppController:
                 exc,
                 action="ml_training_failed",
                 extra={"dataset_key": dataset_key, "algorithm_id": algorithm_id},
+            )
+            raise
+
+    def rename_ml_model(self, model_id: str, new_name: str) -> tuple[MLModelRecord, str]:
+        """Update a trained ML model's display name in SQLite and sync to Supabase."""
+        session = self._require_session()
+        try:
+            model = self.local_db.get_ml_model_by_id(model_id)
+            if model is None:
+                raise ValidationError("Selected ML model was not found in SQLite.")
+            if not session.user.is_admin and model.user_id != session.user.id:
+                raise PermissionDeniedError("You can only rename your own trained models.")
+            cleaned_name = " ".join(str(new_name).split())[:80]
+            if not cleaned_name:
+                raise ValidationError("Model name cannot be empty.")
+
+            updated = MLModelRecord(
+                id=model.id,
+                user_id=model.user_id,
+                model_name=cleaned_name,
+                algorithm=model.algorithm,
+                gripper_type=model.gripper_type,
+                object_type=model.object_type,
+                train_samples=model.train_samples,
+                validation_accuracy=model.validation_accuracy,
+                metrics_json=dict(model.metrics_json or {}),
+                created_at=model.created_at,
+                synced=0,
+                owner_email=model.owner_email,
+            )
+            sync_note = self.repository.save_ml_model(
+                session,
+                updated,
+                log_action="ml_model_renamed",
+                log_details={
+                    "level": "INFO",
+                    "module": "ML",
+                    "model_id": updated.id,
+                    "previous_name": model.model_name,
+                    "model_name": cleaned_name,
+                },
+            )
+            return updated, sync_note
+        except Exception as exc:
+            self.record_system_error(
+                "ML",
+                exc,
+                action="ml_rename_failed",
+                extra={"model_id": model_id},
             )
             raise
 

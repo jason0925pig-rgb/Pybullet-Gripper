@@ -17,6 +17,7 @@ from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDialog,
     QFileDialog,
     QFormLayout,
     QFrame,
@@ -24,6 +25,9 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMessageBox,
     QProgressBar,
@@ -226,19 +230,92 @@ class MLTrainWorker(QThread):
     finished_ok = pyqtSignal(object, str, int)
     failed = pyqtSignal(str, int)
 
-    def __init__(self, controller: AppController, dataset_key: str, algorithm_id: str, job_token: int) -> None:
+    def __init__(
+        self,
+        controller: AppController,
+        dataset_key: str,
+        algorithm_id: str,
+        job_token: int,
+        run_ids: list[str] | None = None,
+    ) -> None:
         super().__init__()
         self.controller = controller
         self.dataset_key = dataset_key
         self.algorithm_id = algorithm_id
         self.job_token = job_token
+        self.run_ids = run_ids
 
     def run(self) -> None:
         try:
-            model, note = self.controller.train_ml_model(self.dataset_key, self.algorithm_id)
+            model, note = self.controller.train_ml_model(
+                self.dataset_key,
+                self.algorithm_id,
+                run_ids=self.run_ids,
+            )
             self.finished_ok.emit(model, note, self.job_token)
         except Exception as exc:
             self.failed.emit(str(exc), self.job_token)
+
+
+class ModelTrainedDialog(QDialog):
+    """Modal shown after ML training finishes allowing optional custom model naming or Skip."""
+
+    def __init__(
+        self,
+        parent: QWidget,
+        model: MLModelRecord,
+        cv_txt: str,
+        val_txt: str,
+        sync_note: str,
+    ) -> None:
+        super().__init__(parent)
+        self.custom_name: str | None = None
+        self.setWindowTitle("ML Training Complete")
+        self.setModal(True)
+        self.resize(460, 260)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 16)
+        layout.setSpacing(10)
+
+        meta = model.metrics_json or {}
+        summary = QLabel(
+            f"<b>Training Complete</b><br>"
+            f"Dataset: {meta.get('pairing', '')}<br>"
+            f"5-Fold CV Accuracy: {cv_txt}<br>"
+            f"Validation Accuracy: {val_txt}<br>"
+            f"Default Name: <code>{model.model_name}</code><br>"
+            f"<span style='color:#4b5563;'>{sync_note}</span>"
+        )
+        summary.setWordWrap(True)
+        summary.setStyleSheet("background: transparent;")
+        layout.addWidget(summary)
+
+        prompt_lbl = QLabel("Save Model As (optional — click Skip to keep default name):")
+        prompt_lbl.setStyleSheet("font-weight: 600; background: transparent;")
+        layout.addWidget(prompt_lbl)
+
+        self.name_edit = QLineEdit()
+        self.name_edit.setMaxLength(80)
+        self.name_edit.setPlaceholderText(f"e.g. leap_model_v1 (default: {model.model_name})")
+        layout.addWidget(self.name_edit)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        self.skip_btn = QPushButton("Skip (Use Default)")
+        self.skip_btn.clicked.connect(self.reject)
+        self.save_btn = QPushButton("Save Name")
+        self.save_btn.setProperty("primary", "true")
+        self.save_btn.setDefault(True)
+        self.save_btn.clicked.connect(self._on_save)
+        btn_row.addWidget(self.skip_btn)
+        btn_row.addWidget(self.save_btn)
+        layout.addLayout(btn_row)
+
+    def _on_save(self) -> None:
+        cleaned = " ".join(self.name_edit.text().split())[:80]
+        self.custom_name = cleaned or None
+        self.accept()
 
 
 class MLTestWorker(QThread):
@@ -361,6 +438,7 @@ class MainWindow(QMainWindow):
         self.ml_train_worker: MLTrainWorker | None = None
         self.ml_test_worker: MLTestWorker | None = None
         self._ml_job_seq: int = 0
+        self._ml_runs_dataset_key: str = ""
         self.last_run_records: list[GraspRecord] = []
         self.dataset_records: list[GraspRecord] = []
         self.admin_records: list[GraspRecord] = []
@@ -828,6 +906,38 @@ class MainWindow(QMainWindow):
         self.ml_dataset_combo.currentIndexChanged.connect(self._on_ml_dataset_changed)
         t_form.addRow("Select dataset:", self.ml_dataset_combo)
 
+        runs_container = QWidget()
+        runs_container.setStyleSheet("background: transparent;")
+        rc_layout = QVBoxLayout(runs_container)
+        rc_layout.setContentsMargins(0, 0, 0, 0)
+        rc_layout.setSpacing(4)
+
+        rc_top = QHBoxLayout()
+        rc_top.setContentsMargins(0, 0, 0, 0)
+        self.ml_runs_count_lbl = QLabel("0/0 runs checked")
+        self.ml_runs_count_lbl.setStyleSheet("color: #4b5563; font-size: 9pt; background: transparent;")
+        self.ml_runs_all_btn = QPushButton("Select All")
+        self.ml_runs_all_btn.setMinimumHeight(22)
+        self.ml_runs_all_btn.clicked.connect(lambda: self._set_all_ml_runs_checked(True))
+        self.ml_runs_clear_btn = QPushButton("Clear")
+        self.ml_runs_clear_btn.setMinimumHeight(22)
+        self.ml_runs_clear_btn.clicked.connect(lambda: self._set_all_ml_runs_checked(False))
+        rc_top.addWidget(self.ml_runs_count_lbl)
+        rc_top.addStretch()
+        rc_top.addWidget(self.ml_runs_all_btn)
+        rc_top.addWidget(self.ml_runs_clear_btn)
+        rc_layout.addLayout(rc_top)
+
+        self.ml_runs_list = QListWidget()
+        self.ml_runs_list.setFixedHeight(108)
+        self.ml_runs_list.setAlternatingRowColors(True)
+        self.ml_runs_list.setStyleSheet(
+            "QListWidget { background-color: #ffffff; border: 1px solid #c5cad2; border-radius: 3px; }"
+        )
+        self.ml_runs_list.itemChanged.connect(self._on_ml_runs_changed)
+        rc_layout.addWidget(self.ml_runs_list)
+        t_form.addRow("Select runs:", runs_container)
+
         self.ml_algo_combo = QComboBox()
         for alg_id, alg_label in self.controller.available_ml_algorithms():
             self.ml_algo_combo.addItem(alg_label, userData=alg_id)
@@ -921,6 +1031,8 @@ class MainWindow(QMainWindow):
         self.ml_tabs.addTab(train_tab, "Training")
         self.ml_tabs.addTab(test_tab, "Testing")
         layout.addWidget(self.ml_tabs, stretch=1)
+        self._refresh_ml_runs_list(reset_checks=True)
+        self._refresh_ml_dataset_summary()
         return page
 
     def _build_reports_page(self) -> QWidget:
@@ -1335,6 +1447,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Export Error", str(exc))
 
     def _refresh_ml_info(self) -> None:
+        self._refresh_ml_runs_list(reset_checks=False)
         self._refresh_ml_dataset_summary()
         self._refresh_ml_models_combo()
 
@@ -1345,10 +1458,100 @@ class MainWindow(QMainWindow):
             return (candidate + 137) % 900000 + 100
         return candidate
 
+    def _selected_ml_run_ids(self) -> list[str]:
+        selected: list[str] = []
+        for idx in range(self.ml_runs_list.count()):
+            item = self.ml_runs_list.item(idx)
+            if item is None:
+                continue
+            rid = item.data(Qt.ItemDataRole.UserRole)
+            if rid and item.checkState() == Qt.CheckState.Checked:
+                selected.append(str(rid))
+        return selected
+
+    def _update_ml_runs_counter(self) -> None:
+        total = 0
+        checked = 0
+        for idx in range(self.ml_runs_list.count()):
+            item = self.ml_runs_list.item(idx)
+            if item is not None and item.data(Qt.ItemDataRole.UserRole):
+                total += 1
+                if item.checkState() == Qt.CheckState.Checked:
+                    checked += 1
+        self.ml_runs_count_lbl.setText(f"{checked}/{total} runs checked" if total else "0 runs available")
+
+    def _refresh_ml_runs_list(self, *, reset_checks: bool = False) -> None:
+        ds_key = str(self.ml_dataset_combo.currentData() or "sqlite:kuka_pr2:cube_small")
+        preserve = (not reset_checks) and (ds_key == self._ml_runs_dataset_key)
+        prev_states: dict[str, bool] = {}
+        if preserve:
+            for idx in range(self.ml_runs_list.count()):
+                item = self.ml_runs_list.item(idx)
+                if item is not None and item.data(Qt.ItemDataRole.UserRole):
+                    prev_states[str(item.data(Qt.ItemDataRole.UserRole))] = (
+                        item.checkState() == Qt.CheckState.Checked
+                    )
+        self._ml_runs_dataset_key = ds_key
+
+        try:
+            runs = self.controller.available_ml_runs(ds_key)
+        except GraspLabError:
+            runs = []
+
+        self.ml_runs_list.blockSignals(True)
+        try:
+            self.ml_runs_list.clear()
+            if not runs:
+                placeholder = QListWidgetItem("No simulation runs recorded for this pairing yet.")
+                placeholder.setFlags(Qt.ItemFlag.NoItemFlags)
+                self.ml_runs_list.addItem(placeholder)
+                self.ml_runs_all_btn.setEnabled(False)
+                self.ml_runs_clear_btn.setEnabled(False)
+            else:
+                for idx, run in enumerate(runs, 1):
+                    ok_cnt = int(run.success_count)
+                    fail_cnt = max(0, int(run.collected_samples) - ok_cnt)
+                    ts = run.created_at[:16].replace("T", " ")
+                    text = (
+                        f"Run #{idx} · {ts} UTC · {run.collected_samples} grasps "
+                        f"({ok_cnt} S / {fail_cnt} F) · Seed {run.seed}"
+                    )
+                    item = QListWidgetItem(text)
+                    item.setData(Qt.ItemDataRole.UserRole, run.id)
+                    item.setFlags(
+                        item.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled
+                    )
+                    is_checked = prev_states.get(run.id, True) if preserve else True
+                    item.setCheckState(Qt.CheckState.Checked if is_checked else Qt.CheckState.Unchecked)
+                    self.ml_runs_list.addItem(item)
+                self.ml_runs_all_btn.setEnabled(True)
+                self.ml_runs_clear_btn.setEnabled(True)
+        finally:
+            self.ml_runs_list.blockSignals(False)
+        self._update_ml_runs_counter()
+
+    def _set_all_ml_runs_checked(self, checked: bool) -> None:
+        state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+        self.ml_runs_list.blockSignals(True)
+        try:
+            for idx in range(self.ml_runs_list.count()):
+                item = self.ml_runs_list.item(idx)
+                if item is not None and item.data(Qt.ItemDataRole.UserRole):
+                    item.setCheckState(state)
+        finally:
+            self.ml_runs_list.blockSignals(False)
+        self._on_ml_runs_changed()
+
+    def _on_ml_runs_changed(self) -> None:
+        self._ml_job_seq += 1
+        self._update_ml_runs_counter()
+        self._refresh_ml_dataset_summary()
+
     def _refresh_ml_dataset_summary(self) -> None:
         ds_key = str(self.ml_dataset_combo.currentData() or "sqlite:kuka_pr2:cube_small")
+        selected_runs = self._selected_ml_run_ids()
         try:
-            info = self.controller.get_ml_dataset_summary(ds_key)
+            info = self.controller.get_ml_dataset_summary(ds_key, run_ids=selected_runs)
         except Exception as exc:
             self.ml_df_info_lbl.setStyleSheet("font-weight: 600; color: #b91c1c; background: transparent;")
             self.ml_df_info_lbl.setText(f"Dataset error: {exc}")
@@ -1372,6 +1575,7 @@ class MainWindow(QMainWindow):
                 self.ml_algo_combo.setCurrentIndex(rec_idx)
             finally:
                 self.ml_algo_combo.blockSignals(False)
+        self._refresh_ml_runs_list(reset_checks=True)
         self._on_ml_selection_changed()
 
     def _on_ml_selection_changed(self) -> None:
@@ -1437,9 +1641,15 @@ class MainWindow(QMainWindow):
         self._sync_trained_model_ui()
 
     def _set_ml_training_busy(self, busy: bool, *, succeeded: bool = False) -> None:
+        has_runs = self.ml_runs_list.count() > 0 and bool(
+            self.ml_runs_list.item(0).data(Qt.ItemDataRole.UserRole)
+        )
         self.ml_train_btn.setEnabled(not busy)
         self.ml_dataset_combo.setEnabled(not busy)
         self.ml_algo_combo.setEnabled(not busy)
+        self.ml_runs_list.setEnabled(not busy)
+        self.ml_runs_all_btn.setEnabled((not busy) and has_runs)
+        self.ml_runs_clear_btn.setEnabled((not busy) and has_runs)
         if busy:
             self.ml_train_btn.setText("Training in progress...")
             self.ml_train_progress.setRange(0, 0)
@@ -1449,13 +1659,36 @@ class MainWindow(QMainWindow):
             self.ml_train_progress.setRange(0, 1)
             self.ml_train_progress.setValue(1 if succeeded else 0)
 
+    def _prompt_model_name_dialog(
+        self,
+        model: MLModelRecord,
+        cv_txt: str,
+        val_txt: str,
+        sync_note: str,
+    ) -> str | None:
+        dialog = ModelTrainedDialog(self, model, cv_txt, val_txt, sync_note)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            return dialog.custom_name
+        return None
+
     def _start_ml_training(self) -> None:
         if self.ml_train_worker is not None and self.ml_train_worker.isRunning():
             return
         ds_key = str(self.ml_dataset_combo.currentData() or "sqlite:kuka_pr2:cube_small")
         alg_id = str(self.ml_algo_combo.currentData() or "random_forest")
+        selected_runs = self._selected_ml_run_ids()
+        has_any_runs = self.ml_runs_list.count() > 0 and bool(
+            self.ml_runs_list.item(0).data(Qt.ItemDataRole.UserRole)
+        )
+        if has_any_runs and not selected_runs:
+            QMessageBox.warning(
+                self,
+                "No Runs Selected",
+                "Please check at least one simulation run to include in training.",
+            )
+            return
         try:
-            info = self.controller.get_ml_dataset_summary(ds_key)
+            info = self.controller.get_ml_dataset_summary(ds_key, run_ids=selected_runs)
         except GraspLabError as exc:
             QMessageBox.warning(self, "Dataset Error", str(exc))
             return
@@ -1494,7 +1727,13 @@ class MainWindow(QMainWindow):
         self.ml_status_lbl.setText("Status: Training and evaluating model...")
         self.statusBar().showMessage("Training model...")
 
-        self.ml_train_worker = MLTrainWorker(self.controller, ds_key, alg_id, token)
+        self.ml_train_worker = MLTrainWorker(
+            self.controller,
+            ds_key,
+            alg_id,
+            token,
+            run_ids=selected_runs,
+        )
         self.ml_train_worker.finished_ok.connect(self._on_ml_train_finished)
         self.ml_train_worker.failed.connect(self._on_ml_train_failed)
         self.ml_train_worker.start()
@@ -1516,15 +1755,19 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(sync_note)
         self.refresh_dashboard()
         self._refresh_ml_models_combo(select_model_id=model.id)
-        QMessageBox.information(
-            self,
-            "ML Training Complete",
-            f"Model: {model.model_name}\n"
-            f"Dataset: {meta.get('pairing', '')}\n"
-            f"CV Accuracy: {cv_txt}\n"
-            f"Validation Accuracy: {val_txt}\n\n{sync_note}\n"
-            "Switch to the Testing tab to evaluate on unseen trials.",
-        )
+
+        custom_name = self._prompt_model_name_dialog(model, cv_txt, val_txt, sync_note)
+        if custom_name and custom_name != model.model_name:
+            try:
+                model, sync_note = self.controller.rename_ml_model(model.id, custom_name)
+                self.ml_status_lbl.setText(
+                    f"Status: Saved '{model.model_name}' ({meta.get('pairing', '')}) — {sync_note}"
+                )
+                self.statusBar().showMessage(sync_note)
+                self.refresh_dashboard()
+                self._refresh_ml_models_combo(select_model_id=model.id)
+            except GraspLabError as exc:
+                QMessageBox.warning(self, "Rename Model Failed", str(exc))
 
     def _on_ml_train_failed(self, err_msg: str, token: int) -> None:
         self._set_ml_training_busy(False, succeeded=False)
