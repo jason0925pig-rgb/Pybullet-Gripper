@@ -249,7 +249,7 @@ class LeapHandGripper(BaseGripper):
         0.0, 1.0, 1.0, 1.0,
         1.68, 0.43, 1.70, -0.94,
     ]
-    JOINT_FORCE = 2.0
+    JOINT_FORCE = 0.95
 
     spec = GripperSpec(
         gripper_type="kuka_leap",

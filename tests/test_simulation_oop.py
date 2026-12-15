@@ -19,13 +19,14 @@ from src.model.kuka_arm import KukaArmRig
 from src.model.objects import BaseObject, CubeObject, CylinderObject, create_object
 from src.model.simulator import GraspSimulator
 from src.utils.exceptions import ValidationError
-from src.utils.plotting import save_direction_plot_png
+from src.utils.plotting import arrow_segments, save_direction_plot_png
 
 
 class SimulationOOPTests(unittest.TestCase):
     def test_oop_hierarchy_and_validation(self) -> None:
         self.assertTrue(issubclass(PR2Gripper, BaseGripper))
         self.assertTrue(issubclass(LeapHandGripper, BaseGripper))
+        self.assertEqual(LeapHandGripper.JOINT_FORCE, 0.95)
         self.assertTrue(issubclass(CubeObject, BaseObject))
         self.assertTrue(issubclass(CylinderObject, BaseObject))
 
@@ -101,6 +102,15 @@ class SimulationOOPTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp:
                 png = save_direction_plot_png(records, Path(tmp) / "quiver.png")
                 self.assertTrue(png.is_file())
+                # Verify single-record zero-span guard + arrow_segments (1 shaft + 4 barbs per pose)
+                segs = arrow_segments(
+                    np.array([[0.15, 0.0, 0.25]]),
+                    np.array([[-0.15, 0.0, -0.225]]),
+                    length=0.1,
+                )
+                self.assertEqual(len(segs), 5)
+                single_png = save_direction_plot_png(records[:1], Path(tmp) / "single.png")
+                self.assertTrue(single_png.is_file())
 
     def test_worker_collect_subprocess_writes_result_and_preview_feed(self) -> None:
         project_root = Path(__file__).resolve().parents[1]
