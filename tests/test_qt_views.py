@@ -130,6 +130,19 @@ class QtViewsTests(unittest.TestCase):
             self.assertIn("Error", user_win.ml_status_lbl.text())
             self.assertIn("Unique pose check failed", fail_popups[0][1])
 
+            # Verify Random Seed rotates automatically after a completed simulation run
+            orig_info = QMessageBox.information
+            QMessageBox.information = lambda *_a, **_kw: QMessageBox.StandardButton.Ok  # type: ignore[method-assign]
+            try:
+                user_win.sim_seed_spin.setValue(42)
+                dummy_run = SimulationRun(
+                    new_uuid(), ctrl.session.user.id, "kuka_pr2", "cube_small", 1, 1, 1, 0, 42, True
+                )
+                user_win._on_sim_finished(dummy_run, [], "Saved")
+            finally:
+                QMessageBox.information = orig_info  # type: ignore[method-assign]
+            self.assertNotEqual(user_win.sim_seed_spin.value(), 42)
+
             self.assertFalse(user_win.ml_test_btn.isEnabled())
             user_win.show_page("ml")
             user_win.show_page("reports")

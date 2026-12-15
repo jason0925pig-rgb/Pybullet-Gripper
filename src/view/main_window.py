@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -641,7 +642,10 @@ class MainWindow(QMainWindow):
         lbl_seed.setStyleSheet("font-size: 11pt;")
         self.sim_seed_spin = QSpinBox()
         self.sim_seed_spin.setRange(0, 999999)
-        self.sim_seed_spin.setValue(42)
+        self.sim_seed_spin.setValue(self._next_random_seed())
+        self.sim_seed_spin.setToolTip(
+            "Automatically rotates after each completed run so repeated runs collect new poses."
+        )
         col_seed.addWidget(lbl_seed)
         col_seed.addWidget(self.sim_seed_spin)
 
@@ -1202,6 +1206,8 @@ class MainWindow(QMainWindow):
         self.sim_total_val_lbl.setText(f"Total Grasps : {run.collected_samples}")
         self.sim_succ_val_lbl.setText(f"Successful : {run.success_count}")
         self.sim_fail_val_lbl.setText(f"Failed : {run.collected_samples - run.success_count}")
+        # Rotate seed after each completed run so subsequent runs collect distinct poses.
+        self.sim_seed_spin.setValue(self._next_random_seed(exclude=run.seed))
 
         self.save_plot_btn.setEnabled(bool(records))
         self.pose_canvas.plot_records(
@@ -1332,6 +1338,13 @@ class MainWindow(QMainWindow):
         self._refresh_ml_dataset_summary()
         self._refresh_ml_models_combo()
 
+    @staticmethod
+    def _next_random_seed(exclude: int | None = None) -> int:
+        candidate = int(secrets.randbelow(900000) + 100)
+        if exclude is not None and candidate == exclude:
+            return (candidate + 137) % 900000 + 100
+        return candidate
+
     def _refresh_ml_dataset_summary(self) -> None:
         ds_key = str(self.ml_dataset_combo.currentData() or "sqlite:kuka_pr2:cube_small")
         try:
@@ -1345,7 +1358,7 @@ class MainWindow(QMainWindow):
         self.ml_df_info_lbl.setText(str(info["message"]))
         self.ml_samples_lbl.setText(
             f"Available Rows: {info['total_rows']} "
-            f"(Success={info['success_count']}, Failed={info['failure_count']}, "
+            f"(Unique Success={info['success_count']}, Unique Failed={info['failure_count']}, "
             f"Required>={info['required_per_class']} each)"
         )
 

@@ -374,25 +374,27 @@ class GraspMLService:
         """Inspect deduplicated unique sample readiness and class balance in SQLite."""
         g_type, o_type = self.parse_dataset_key(dataset_key)
         if sqlite_df.empty:
-            raw_pos = raw_neg = pos = neg = 0
+            raw_pos = raw_neg = pos = neg = dup_count = 0
         else:
-            _, raw_pos, raw_neg, pos, neg = _clean_and_dedupe_poses(sqlite_df)
+            deduped, raw_pos, raw_neg, pos, neg = _clean_and_dedupe_poses(sqlite_df)
+            dup_count = max(0, len(sqlite_df) - len(deduped))
         req = GraspMLClassifier.MIN_SAMPLES_PER_CLASS
         ready = min(pos, neg) >= req
         missing_pos = max(0, req - pos)
         missing_neg = max(0, req - neg)
         pair_txt = f"{g_type} + {o_type}"
+        dup_note = f"; {dup_count} duplicate poses skipped" if dup_count > 0 else ""
         if ready:
-            msg = f"{pair_txt}: {len(sqlite_df)} valid samples (Unique Success={pos}, Unique Failed={neg}) — Ready to train"
+            msg = f"{pair_txt}: {len(sqlite_df)} rows (Unique Success={pos}, Unique Failed={neg}{dup_note}) — Ready to train"
         elif min(raw_pos, raw_neg) >= req:
             msg = (
-                f"{pair_txt}: {len(sqlite_df)} rows ({pos} unique Success, {neg} unique Failed) — "
+                f"{pair_txt}: {len(sqlite_df)} rows (Unique Success={pos}, Unique Failed={neg}{dup_note}) — "
                 f"Insufficient unique poses: need >= {req} each "
                 f"(missing {missing_pos} Success, {missing_neg} Failed; try a different Random Seed)"
             )
         else:
             msg = (
-                f"{pair_txt}: {len(sqlite_df)} valid samples (Unique Success={pos}, Unique Failed={neg}) — "
+                f"{pair_txt}: {len(sqlite_df)} rows (Unique Success={pos}, Unique Failed={neg}{dup_note}) — "
                 f"Insufficient data: need >= {req} each (missing {missing_pos} Success, {missing_neg} Failed)"
             )
         return {
